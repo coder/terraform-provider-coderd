@@ -192,7 +192,7 @@ func (d *TemplateDataSource) Schema(ctx context.Context, req datasource.SchemaRe
 				Computed:            true,
 			},
 			"allow_workspace_renames": schema.BoolAttribute{
-				MarkdownDescription: "Whether users can rename workspaces built from the template.",
+				MarkdownDescription: fmt.Sprintf("Whether users can rename workspaces built from the template. Requires a Coder deployment running v%s or later.", templateAllowWorkspaceRenamesMinVersion),
 				Computed:            true,
 			},
 			"max_port_share_level": schema.StringAttribute{

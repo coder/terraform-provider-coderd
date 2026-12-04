@@ -47,7 +47,8 @@ var (
 )
 
 const (
-	templateAgentsAllowedMinVersion = "2.37.0"
+	templateAgentsAllowedMinVersion         = "2.37.0"
+	templateAllowWorkspaceRenamesMinVersion = "2.38.0"
 )
 
 var pathUseClassicParameterFlow = path.Root("use_classic_parameter_flow")
@@ -486,7 +487,7 @@ func (r *TemplateResource) Schema(ctx context.Context, req resource.SchemaReques
 				},
 			},
 			"allow_workspace_renames": schema.BoolAttribute{
-				MarkdownDescription: "Whether users can rename workspaces built from this template. Coder defaults this setting to false, because a rename is destructive for templates whose Terraform derives a resource name from the workspace name. The Coder API only accepts this field on update, so creating a template with it set makes a second request.",
+				MarkdownDescription: fmt.Sprintf("Whether users can rename workspaces built from this template. Coder defaults this setting to false, because a rename is destructive for templates whose Terraform derives a resource name from the workspace name. Requires a Coder deployment running v%s or later.", templateAllowWorkspaceRenamesMinVersion),
 				Optional:            true,
 				Computed:            true,
 				PlanModifiers: []planmodifier.Bool{
@@ -612,9 +613,6 @@ func (r *TemplateResource) Create(ctx context.Context, req resource.CreateReques
 	// TODO(ethanndickson): Remove with the classic parameter flow update call below.
 	// readResponse overwrites the planned value, so save it first.
 	useClassicParameterFlow := data.UseClassicParameterFlow
-	// CreateTemplateRequest has no allow_workspace_renames field, so the
-	// planned value is applied with a follow-up update below.
-	allowWorkspaceRenames := data.AllowWorkspaceRenames
 	var templateResp codersdk.Template
 	for idx, version := range data.Versions {
 		newVersionRequest := newVersionRequest{
@@ -695,20 +693,6 @@ func (r *TemplateResource) Create(ctx context.Context, req resource.CreateReques
 			return
 		}
 		data.UseClassicParameterFlow = types.BoolValue(ucpfResp.UseClassicParameterFlow)
-	}
-
-	if !allowWorkspaceRenames.IsUnknown() && allowWorkspaceRenames.ValueBool() != data.AllowWorkspaceRenames.ValueBool() {
-		data.AllowWorkspaceRenames = allowWorkspaceRenames
-		renameReq := data.toUpdateRequest(ctx, &resp.Diagnostics)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-		renameResp, err := client.UpdateTemplateMeta(ctx, data.ID.ValueUUID(), *renameReq)
-		if err != nil {
-			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Failed to set allow workspace renames via update: %s", err))
-			return
-		}
-		data.AllowWorkspaceRenames = types.BoolValue(renameResp.AllowWorkspaceRenames)
 	}
 
 	resp.Diagnostics.Append(data.Versions.setPrivateState(ctx, resp.Private)...)
@@ -1582,6 +1566,7 @@ func (r *TemplateResourceModel) toCreateRequest(ctx context.Context, resp *resou
 		MaxPortShareLevel:              maxPortShareLevel,
 		UseClassicParameterFlow:        boolPtrOrNil(r.UseClassicParameterFlow),
 		AgentsAllowed:                  boolPtrOrNil(r.AgentsAllowed),
+		AllowWorkspaceRenames:          boolPtrOrNil(r.AllowWorkspaceRenames),
 		CORSBehavior:                   corsPtr(r.CORSBehavior),
 		DisableEveryoneGroupAccess:     !r.ACL.IsNull(),
 	}

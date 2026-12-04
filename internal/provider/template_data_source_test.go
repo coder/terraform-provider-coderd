@@ -71,6 +71,7 @@ func TestAccTemplateDataSource(t *testing.T) {
 		DisableEveryoneGroupAccess:     true,
 		RequireActiveVersion:           true,
 		AgentsAllowed:                  new(false),
+		AllowWorkspaceRenames:          new(true),
 	})
 	require.NoError(t, err)
 
@@ -138,6 +139,7 @@ func TestAccTemplateDataSource(t *testing.T) {
 		resource.TestCheckResourceAttr("data.coderd_template.test", "time_til_dormant_ms", strconv.FormatInt(tpl.TimeTilDormantMillis, 10)),
 		resource.TestCheckResourceAttr("data.coderd_template.test", "time_til_dormant_autodelete_ms", strconv.FormatInt(tpl.TimeTilDormantAutoDeleteMillis, 10)),
 		resource.TestCheckResourceAttr("data.coderd_template.test", "require_active_version", strconv.FormatBool(tpl.RequireActiveVersion)),
+		resource.TestCheckResourceAttr("data.coderd_template.test", "allow_workspace_renames", strconv.FormatBool(tpl.AllowWorkspaceRenames)),
 		resource.TestCheckResourceAttr("data.coderd_template.test", "max_port_share_level", string(tpl.MaxPortShareLevel)),
 		resource.TestCheckResourceAttr("data.coderd_template.test", "cors_behavior", string(tpl.CORSBehavior)),
 		resource.TestCheckResourceAttr("data.coderd_template.test", "created_by_user_id", firstUser.ID.String()),
