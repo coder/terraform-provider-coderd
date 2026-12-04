@@ -49,18 +49,21 @@ func TestTemplateResourceReconcileVersionedMetadata(t *testing.T) {
 			CORSBehavior:            types.StringValue("simple"),
 			UseClassicParameterFlow: types.BoolValue(true),
 			AgentsAllowed:           types.BoolValue(false),
+			AllowWorkspaceRenames:   types.BoolValue(false),
 		}
 		state.reconcileVersionedMetadata(&codersdk.Template{
 			MaxPortShareLevel:       codersdk.WorkspaceAgentPortShareLevelPublic,
 			CORSBehavior:            codersdk.CORSBehaviorPassthru,
 			UseClassicParameterFlow: false,
 			AgentsAllowed:           true,
+			AllowWorkspaceRenames:   true,
 		})
 
 		require.Equal(t, "public", state.MaxPortShareLevel.ValueString())
 		require.Equal(t, "passthru", state.CORSBehavior.ValueString())
 		require.False(t, state.UseClassicParameterFlow.ValueBool())
 		require.True(t, state.AgentsAllowed.ValueBool())
+		require.True(t, state.AllowWorkspaceRenames.ValueBool())
 	})
 
 	t.Run("empty CORS behavior", func(t *testing.T) {
@@ -71,6 +74,41 @@ func TestTemplateResourceReconcileVersionedMetadata(t *testing.T) {
 
 		require.True(t, state.CORSBehavior.IsNull())
 	})
+}
+
+func TestTemplateResourceAllowWorkspaceRenamesRequest(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		value types.Bool
+		want  *bool
+	}{
+		{name: "unknown", value: types.BoolUnknown()},
+		{name: "null", value: types.BoolNull()},
+		{name: "true", value: types.BoolValue(true), want: new(true)},
+		{name: "false", value: types.BoolValue(false), want: new(false)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			model := TemplateResourceModel{
+				AutostopRequirement: types.ObjectValueMust(autostopRequirementTypeAttr, map[string]attr.Value{
+					"days_of_week": types.SetValueMust(types.StringType, []attr.Value{}),
+					"weeks":        types.Int64Value(1),
+				}),
+				AutostartPermittedDaysOfWeek: types.SetValueMust(types.StringType, []attr.Value{}),
+				AllowWorkspaceRenames:        tc.value,
+				ACL:                          types.ObjectNull(aclTypeAttr),
+			}
+
+			var updateDiags diag.Diagnostics
+			updateReq := model.toUpdateRequest(t.Context(), &updateDiags)
+			require.False(t, updateDiags.HasError(), updateDiags.Errors())
+			require.Equal(t, tc.want, updateReq.AllowWorkspaceRenames)
+		})
+	}
 }
 
 func TestTemplateResourceBoolRequests(t *testing.T) {

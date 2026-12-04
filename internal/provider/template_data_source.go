@@ -56,10 +56,11 @@ type TemplateDataSourceModel struct {
 	TimeTilDormantMillis           types.Int64 `tfsdk:"time_til_dormant_ms"`
 	TimeTilDormantAutoDeleteMillis types.Int64 `tfsdk:"time_til_dormant_autodelete_ms"`
 
-	RequireActiveVersion types.Bool   `tfsdk:"require_active_version"`
-	AgentsAllowed        types.Bool   `tfsdk:"agents_allowed"`
-	MaxPortShareLevel    types.String `tfsdk:"max_port_share_level"`
-	CORSBehavior         types.String `tfsdk:"cors_behavior"`
+	RequireActiveVersion  types.Bool   `tfsdk:"require_active_version"`
+	AgentsAllowed         types.Bool   `tfsdk:"agents_allowed"`
+	AllowWorkspaceRenames types.Bool   `tfsdk:"allow_workspace_renames"`
+	MaxPortShareLevel     types.String `tfsdk:"max_port_share_level"`
+	CORSBehavior          types.String `tfsdk:"cors_behavior"`
 
 	CreatedByUserID UUID        `tfsdk:"created_by_user_id"`
 	CreatedAt       types.Int64 `tfsdk:"created_at"` // Unix timestamp
@@ -188,6 +189,10 @@ func (d *TemplateDataSource) Schema(ctx context.Context, req datasource.SchemaRe
 			},
 			"agents_allowed": schema.BoolAttribute{
 				MarkdownDescription: fmt.Sprintf("Whether Coder Agents can create workspaces from the template. Requires a Coder deployment running v%s or later.", templateAgentsAllowedMinVersion),
+				Computed:            true,
+			},
+			"allow_workspace_renames": schema.BoolAttribute{
+				MarkdownDescription: "Whether users can rename workspaces built from the template.",
 				Computed:            true,
 			},
 			"max_port_share_level": schema.StringAttribute{
@@ -340,6 +345,7 @@ func (d *TemplateDataSource) Read(ctx context.Context, req datasource.ReadReques
 	data.TimeTilDormantAutoDeleteMillis = types.Int64Value(template.TimeTilDormantAutoDeleteMillis)
 	data.RequireActiveVersion = types.BoolValue(template.RequireActiveVersion)
 	data.AgentsAllowed = types.BoolValue(template.AgentsAllowed)
+	data.AllowWorkspaceRenames = types.BoolValue(template.AllowWorkspaceRenames)
 	data.MaxPortShareLevel = types.StringValue(string(template.MaxPortShareLevel))
 	data.CORSBehavior = stringValueOrNull(string(template.CORSBehavior))
 	data.CreatedByUserID = UUIDValue(template.CreatedByID)
