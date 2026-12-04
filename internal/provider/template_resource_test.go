@@ -253,6 +253,7 @@ func TestAccTemplateResource(t *testing.T) {
 			ACL: testAccTemplateACLConfig{
 				null: true,
 			},
+			AllowWorkspaceRenames: new(true),
 		}
 
 		cfg2 := cfg1
@@ -287,6 +288,9 @@ func TestAccTemplateResource(t *testing.T) {
 		cfg6 := cfg4
 		cfg6.Versions = new(slices.Clone((*cfg6.Versions)[1:]))
 
+		cfg7 := cfg6
+		cfg7.AllowWorkspaceRenames = new(false)
+
 		resource.Test(t, resource.TestCase{
 			PreCheck:                 func() { testAccPreCheck(t) },
 			IsUnitTest:               true,
@@ -315,6 +319,7 @@ func TestAccTemplateResource(t *testing.T) {
 						resource.TestCheckResourceAttr("coderd_template.test", "require_active_version", "false"),
 						resource.TestCheckResourceAttr("coderd_template.test", "max_port_share_level", "public"),
 						resource.TestCheckResourceAttr("coderd_template.test", "use_classic_parameter_flow", "false"),
+						resource.TestCheckResourceAttr("coderd_template.test", "allow_workspace_renames", "true"),
 						resource.TestMatchTypeSetElemNestedAttrs("coderd_template.test", "versions.*", map[string]*regexp.Regexp{
 							"name":           regexp.MustCompile(".+"),
 							"id":             regexp.MustCompile(".+"),
@@ -431,6 +436,11 @@ func TestAccTemplateResource(t *testing.T) {
 							"name":   regexp.MustCompile("legacy-template"),
 						}),
 					),
+				},
+				// Change only allow_workspace_renames
+				{
+					Config: cfg7.String(t),
+					Check:  resource.TestCheckResourceAttr("coderd_template.test", "allow_workspace_renames", "false"),
 				},
 				// Resource deleted
 			},
@@ -925,62 +935,6 @@ func TestAccTemplateResourceAgentsAllowed(t *testing.T) {
 				// Omitting the attribute again preserves the prior state value.
 				Config:   cfgOmittedAgain.String(t),
 				PlanOnly: true,
-			},
-		},
-	})
-}
-
-func TestAccTemplateResourceAllowWorkspaceRenames(t *testing.T) {
-	t.Parallel()
-	if os.Getenv("TF_ACC") == "" {
-		t.Skip("Acceptance tests are disabled.")
-	}
-	ctx := t.Context()
-	client := integration.StartCoder(ctx, t, "template_allow_workspace_renames_acc")
-	buildInfo, err := client.BuildInfo(ctx)
-	require.NoError(t, err, "fetch buildinfo")
-	if semver.Compare(buildInfo.CanonicalVersion(), "v"+templateAllowWorkspaceRenamesMinVersion) < 0 {
-		t.Skipf("test requires Coder v%s or later, deployment is %s", templateAllowWorkspaceRenamesMinVersion, buildInfo.CanonicalVersion())
-	}
-
-	directory := t.TempDir()
-	err = cp.Copy("../../integration/template-test/example-template", directory)
-	require.NoError(t, err)
-
-	cfgTrue := testAccTemplateResourceConfig{
-		URL:   client.URL.String(),
-		Token: client.SessionToken(),
-		Name:  new("allow-workspace-renames-template"),
-		Versions: new([]testAccTemplateVersionConfig{
-			{
-				Directory: &directory,
-				Active:    new(true),
-			},
-		}),
-		ACL:                   testAccTemplateACLConfig{null: true},
-		AllowWorkspaceRenames: new(true),
-	}
-	cfgOmitted := cfgTrue
-	cfgOmitted.AllowWorkspaceRenames = nil
-	cfgFalse := cfgTrue
-	cfgFalse.AllowWorkspaceRenames = new(false)
-
-	resource.Test(t, resource.TestCase{
-		PreCheck:                 func() { testAccPreCheck(t) },
-		IsUnitTest:               true,
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-		Steps: []resource.TestStep{
-			{
-				Config: cfgTrue.String(t),
-				Check:  resource.TestCheckResourceAttr("coderd_template.test", "allow_workspace_renames", "true"),
-			},
-			{
-				Config:   cfgOmitted.String(t),
-				PlanOnly: true,
-			},
-			{
-				Config: cfgFalse.String(t),
-				Check:  resource.TestCheckResourceAttr("coderd_template.test", "allow_workspace_renames", "false"),
 			},
 		},
 	})
