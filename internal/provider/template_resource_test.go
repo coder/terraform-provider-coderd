@@ -49,18 +49,21 @@ func TestTemplateResourceReconcileVersionedMetadata(t *testing.T) {
 			CORSBehavior:            types.StringValue("simple"),
 			UseClassicParameterFlow: types.BoolValue(true),
 			AgentsAllowed:           types.BoolValue(false),
+			AllowWorkspaceRenames:   types.BoolValue(false),
 		}
 		state.reconcileVersionedMetadata(&codersdk.Template{
 			MaxPortShareLevel:       codersdk.WorkspaceAgentPortShareLevelPublic,
 			CORSBehavior:            codersdk.CORSBehaviorPassthru,
 			UseClassicParameterFlow: false,
 			AgentsAllowed:           true,
+			AllowWorkspaceRenames:   true,
 		})
 
 		require.Equal(t, "public", state.MaxPortShareLevel.ValueString())
 		require.Equal(t, "passthru", state.CORSBehavior.ValueString())
 		require.False(t, state.UseClassicParameterFlow.ValueBool())
 		require.True(t, state.AgentsAllowed.ValueBool())
+		require.True(t, state.AllowWorkspaceRenames.ValueBool())
 	})
 
 	t.Run("empty CORS behavior", func(t *testing.T) {
@@ -80,31 +83,39 @@ func TestTemplateResourceBoolRequests(t *testing.T) {
 		name                    string
 		useClassicParameterFlow types.Bool
 		agentsAllowed           types.Bool
+		allowWorkspaceRenames   types.Bool
 		wantClassic             *bool
 		wantAgents              *bool
+		wantRenames             *bool
 	}{
 		{
-			name:                    "classic unknown, agents true",
+			name:                    "classic unknown, agents true, renames false",
 			useClassicParameterFlow: types.BoolUnknown(),
 			agentsAllowed:           types.BoolValue(true),
+			allowWorkspaceRenames:   types.BoolValue(false),
 			wantAgents:              new(true),
+			wantRenames:             new(false),
 		},
 		{
-			name:                    "classic true, agents unknown",
+			name:                    "classic true, agents unknown, renames null",
 			useClassicParameterFlow: types.BoolValue(true),
 			agentsAllowed:           types.BoolUnknown(),
+			allowWorkspaceRenames:   types.BoolNull(),
 			wantClassic:             new(true),
 		},
 		{
-			name:                    "classic null, agents false",
+			name:                    "classic null, agents false, renames true",
 			useClassicParameterFlow: types.BoolNull(),
 			agentsAllowed:           types.BoolValue(false),
+			allowWorkspaceRenames:   types.BoolValue(true),
 			wantAgents:              new(false),
+			wantRenames:             new(true),
 		},
 		{
-			name:                    "classic false, agents null",
+			name:                    "classic false, agents null, renames unknown",
 			useClassicParameterFlow: types.BoolValue(false),
 			agentsAllowed:           types.BoolNull(),
+			allowWorkspaceRenames:   types.BoolUnknown(),
 			wantClassic:             new(false),
 		},
 	}
@@ -120,6 +131,7 @@ func TestTemplateResourceBoolRequests(t *testing.T) {
 				AutostartPermittedDaysOfWeek: types.SetValueMust(types.StringType, []attr.Value{}),
 				UseClassicParameterFlow:      tc.useClassicParameterFlow,
 				AgentsAllowed:                tc.agentsAllowed,
+				AllowWorkspaceRenames:        tc.allowWorkspaceRenames,
 				ACL:                          types.ObjectNull(aclTypeAttr),
 			}
 
@@ -128,12 +140,14 @@ func TestTemplateResourceBoolRequests(t *testing.T) {
 			require.False(t, updateDiags.HasError(), updateDiags.Errors())
 			require.Equal(t, tc.wantClassic, updateReq.UseClassicParameterFlow)
 			require.Equal(t, tc.wantAgents, updateReq.AgentsAllowed)
+			require.Equal(t, tc.wantRenames, updateReq.AllowWorkspaceRenames)
 
 			createResp := frameworkresource.CreateResponse{}
 			createReq := model.toCreateRequest(t.Context(), &createResp, uuid.New(), false)
 			require.False(t, createResp.Diagnostics.HasError(), createResp.Diagnostics.Errors())
 			require.Equal(t, tc.wantClassic, createReq.UseClassicParameterFlow)
 			require.Equal(t, tc.wantAgents, createReq.AgentsAllowed)
+			require.Equal(t, tc.wantRenames, createReq.AllowWorkspaceRenames)
 		})
 	}
 }
@@ -239,6 +253,7 @@ func TestAccTemplateResource(t *testing.T) {
 			ACL: testAccTemplateACLConfig{
 				null: true,
 			},
+			AllowWorkspaceRenames: new(true),
 		}
 
 		cfg2 := cfg1
@@ -273,6 +288,9 @@ func TestAccTemplateResource(t *testing.T) {
 		cfg6 := cfg4
 		cfg6.Versions = new(slices.Clone((*cfg6.Versions)[1:]))
 
+		cfg7 := cfg6
+		cfg7.AllowWorkspaceRenames = new(false)
+
 		resource.Test(t, resource.TestCase{
 			PreCheck:                 func() { testAccPreCheck(t) },
 			IsUnitTest:               true,
@@ -301,6 +319,7 @@ func TestAccTemplateResource(t *testing.T) {
 						resource.TestCheckResourceAttr("coderd_template.test", "require_active_version", "false"),
 						resource.TestCheckResourceAttr("coderd_template.test", "max_port_share_level", "public"),
 						resource.TestCheckResourceAttr("coderd_template.test", "use_classic_parameter_flow", "false"),
+						resource.TestCheckResourceAttr("coderd_template.test", "allow_workspace_renames", "true"),
 						resource.TestMatchTypeSetElemNestedAttrs("coderd_template.test", "versions.*", map[string]*regexp.Regexp{
 							"name":           regexp.MustCompile(".+"),
 							"id":             regexp.MustCompile(".+"),
@@ -417,6 +436,11 @@ func TestAccTemplateResource(t *testing.T) {
 							"name":   regexp.MustCompile("legacy-template"),
 						}),
 					),
+				},
+				// Change only allow_workspace_renames
+				{
+					Config: cfg7.String(t),
+					Check:  resource.TestCheckResourceAttr("coderd_template.test", "allow_workspace_renames", "false"),
 				},
 				// Resource deleted
 			},
@@ -1780,6 +1804,7 @@ type testAccTemplateResourceConfig struct {
 	CORSBehavior                 *string
 	UseClassicParameterFlow      *bool
 	AgentsAllowed                *bool
+	AllowWorkspaceRenames        *bool
 
 	// Versions is a pointer so that a nil value renders `versions = null`
 	// (matching AutostartRequirement above), letting tests exercise
@@ -1932,6 +1957,7 @@ resource "coderd_template" "test" {
 	cors_behavior                     = {{orNull .CORSBehavior}}
 	use_classic_parameter_flow        = {{orNull .UseClassicParameterFlow}}
 	agents_allowed                    = {{orNull .AgentsAllowed}}
+	allow_workspace_renames           = {{orNull .AllowWorkspaceRenames}}
 
 	acl = ` + c.ACL.String(t) + `
 

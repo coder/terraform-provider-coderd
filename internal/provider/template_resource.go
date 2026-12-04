@@ -47,7 +47,8 @@ var (
 )
 
 const (
-	templateAgentsAllowedMinVersion = "2.37.0"
+	templateAgentsAllowedMinVersion         = "2.37.0"
+	templateAllowWorkspaceRenamesMinVersion = "2.38.0"
 )
 
 var pathUseClassicParameterFlow = path.Root("use_classic_parameter_flow")
@@ -86,6 +87,7 @@ type TemplateResourceModel struct {
 	CORSBehavior                   types.String `tfsdk:"cors_behavior"`
 	UseClassicParameterFlow        types.Bool   `tfsdk:"use_classic_parameter_flow"`
 	AgentsAllowed                  types.Bool   `tfsdk:"agents_allowed"`
+	AllowWorkspaceRenames          types.Bool   `tfsdk:"allow_workspace_renames"`
 
 	// If null, we are not managing ACL via Terraform (such as for AGPL).
 	ACL      types.Object `tfsdk:"acl"`
@@ -114,7 +116,8 @@ func (m *TemplateResourceModel) EqualTemplateMetadata(other *TemplateResourceMod
 		m.MaxPortShareLevel.Equal(other.MaxPortShareLevel) &&
 		m.CORSBehavior.Equal(other.CORSBehavior) &&
 		m.UseClassicParameterFlow.Equal(other.UseClassicParameterFlow) &&
-		m.AgentsAllowed.Equal(other.AgentsAllowed)
+		m.AgentsAllowed.Equal(other.AgentsAllowed) &&
+		m.AllowWorkspaceRenames.Equal(other.AllowWorkspaceRenames)
 }
 
 func (m *TemplateResourceModel) CheckEntitlements(ctx context.Context, features map[codersdk.FeatureName]codersdk.Feature) (diags diag.Diagnostics) {
@@ -477,6 +480,14 @@ func (r *TemplateResource) Schema(ctx context.Context, req resource.SchemaReques
 			},
 			"agents_allowed": schema.BoolAttribute{
 				MarkdownDescription: fmt.Sprintf("Whether Coder Agents can create workspaces from this template. Coder defaults this setting to true. Requires a Coder deployment running v%s or later.", templateAgentsAllowedMinVersion),
+				Optional:            true,
+				Computed:            true,
+				PlanModifiers: []planmodifier.Bool{
+					boolplanmodifier.UseStateForUnknown(),
+				},
+			},
+			"allow_workspace_renames": schema.BoolAttribute{
+				MarkdownDescription: fmt.Sprintf("Whether users can rename workspaces built from this template. Coder defaults this setting to false, because a rename is destructive for templates whose Terraform derives a resource name from the workspace name. Requires a Coder deployment running v%s or later.", templateAllowWorkspaceRenamesMinVersion),
 				Optional:            true,
 				Computed:            true,
 				PlanModifiers: []planmodifier.Bool{
@@ -1422,6 +1433,7 @@ func (r *TemplateResourceModel) reconcileVersionedMetadata(template *codersdk.Te
 	r.CORSBehavior = stringValueOrNull(string(template.CORSBehavior))
 	r.UseClassicParameterFlow = types.BoolValue(template.UseClassicParameterFlow)
 	r.AgentsAllowed = types.BoolValue(template.AgentsAllowed)
+	r.AllowWorkspaceRenames = types.BoolValue(template.AllowWorkspaceRenames)
 }
 
 func (r *TemplateResourceModel) readResponse(ctx context.Context, template *codersdk.Template) diag.Diagnostics {
@@ -1500,6 +1512,7 @@ func (r *TemplateResourceModel) toUpdateRequest(ctx context.Context, diag *diag.
 		CORSBehavior:                   corsPtr(r.CORSBehavior),
 		UseClassicParameterFlow:        boolPtrOrNil(r.UseClassicParameterFlow),
 		AgentsAllowed:                  boolPtrOrNil(r.AgentsAllowed),
+		AllowWorkspaceRenames:          boolPtrOrNil(r.AllowWorkspaceRenames),
 		// If we're managing ACL, we want to delete the everyone group.
 		DisableEveryoneGroupAccess: new(!r.ACL.IsNull()),
 	}
@@ -1553,6 +1566,7 @@ func (r *TemplateResourceModel) toCreateRequest(ctx context.Context, resp *resou
 		MaxPortShareLevel:              maxPortShareLevel,
 		UseClassicParameterFlow:        boolPtrOrNil(r.UseClassicParameterFlow),
 		AgentsAllowed:                  boolPtrOrNil(r.AgentsAllowed),
+		AllowWorkspaceRenames:          boolPtrOrNil(r.AllowWorkspaceRenames),
 		CORSBehavior:                   corsPtr(r.CORSBehavior),
 		DisableEveryoneGroupAccess:     !r.ACL.IsNull(),
 	}
