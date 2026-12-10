@@ -317,6 +317,11 @@ func TestIntegration(t *testing.T) {
 				assert.Equal(t, "Checks to run before a production deploy.", skill.Description)
 				assert.True(t, skill.Enabled)
 				assert.True(t, skill.ModelInvocable)
+				skillACL, err := exp.OrganizationSkillACL(ctx, organizations[0].ID, skill.Name)
+				require.NoError(t, err)
+				assert.Empty(t, skillACL.Users)
+				require.Len(t, skillACL.Groups, 1)
+				assert.Equal(t, "agents-users", skillACL.Groups[0].Name)
 			},
 		},
 		{

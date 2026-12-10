@@ -360,13 +360,13 @@ func TestAgentsModelACLUpdate(t *testing.T) {
 	tests := []struct {
 		name    string
 		current codersdk.ChatModelACL
-		want    agentsModelACL
+		want    agentsACL
 		expect  codersdk.UpdateChatModelACLRequest
 	}{
 		{
 			name:    "ReplaceEveryoneWithGroup",
 			current: codersdk.ChatModelACL{Users: users(), Groups: groups(orgID)},
-			want:    agentsModelACL{Users: []UUID{}, Groups: []UUID{UUIDValue(groupID)}},
+			want:    agentsACL{Users: []UUID{}, Groups: []UUID{UUIDValue(groupID)}},
 			expect: codersdk.UpdateChatModelACLRequest{
 				GroupRoles: map[string]codersdk.ChatRole{
 					orgID.String():   codersdk.ChatRoleDeleted,
@@ -377,7 +377,7 @@ func TestAgentsModelACLUpdate(t *testing.T) {
 		{
 			name:    "SwapUsers",
 			current: codersdk.ChatModelACL{Users: users(userA), Groups: groups()},
-			want:    agentsModelACL{Users: []UUID{UUIDValue(userB)}, Groups: []UUID{}},
+			want:    agentsACL{Users: []UUID{UUIDValue(userB)}, Groups: []UUID{}},
 			expect: codersdk.UpdateChatModelACLRequest{
 				UserRoles: map[string]codersdk.ChatRole{
 					userA.String(): codersdk.ChatRoleDeleted,
@@ -388,7 +388,7 @@ func TestAgentsModelACLUpdate(t *testing.T) {
 		{
 			name:    "Unchanged",
 			current: codersdk.ChatModelACL{Users: users(userA), Groups: groups(groupID)},
-			want:    agentsModelACL{Users: []UUID{UUIDValue(userA)}, Groups: []UUID{UUIDValue(groupID)}},
+			want:    agentsACL{Users: []UUID{UUIDValue(userA)}, Groups: []UUID{UUIDValue(groupID)}},
 			expect:  codersdk.UpdateChatModelACLRequest{},
 		},
 	}
@@ -1307,7 +1307,7 @@ resource "coderd_agents_model" "sonnet" {
 				return err
 			}
 			got := agentsModelACLValue(acl)
-			want := types.ObjectValueMust(agentsModelACLAttrTypes, map[string]attr.Value{
+			want := types.ObjectValueMust(agentsACLAttrTypes, map[string]attr.Value{
 				"users":  uuidSetForTest(wantUsers),
 				"groups": uuidSetForTest(wantGroups),
 			})

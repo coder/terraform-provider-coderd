@@ -57,6 +57,7 @@ type AgentsSkillResourceModel struct {
 	Content        types.String `tfsdk:"content"`
 	Enabled        types.Bool   `tfsdk:"enabled"`
 	ModelInvocable types.Bool   `tfsdk:"model_invocable"`
+	ACL            types.Object `tfsdk:"acl"`
 }
 
 func (r *AgentsSkillResource) experimentalClient() *codersdk.ExperimentalClient {
@@ -118,6 +119,8 @@ func (r *AgentsSkillResource) Schema(ctx context.Context, req resource.SchemaReq
 				MarkdownDescription: "Whether agents can load the skill on their own. Set by `disable-model-invocation` in the frontmatter of `content`.",
 				Computed:            true,
 			},
+			"acl": agentsACLAttribute("skill", "Users and groups that can use this skill. Owners, organization admins and auditors can use every skill. "+
+				"Coder gives the organization's `Everyone` group access to new skills."),
 		},
 	}
 }
@@ -194,9 +197,9 @@ func (r *AgentsSkillResource) Create(ctx context.Context, req resource.CreateReq
 		resp.Diagnostics.Append(agentsSkillCreateDiag(organizationID, err)...)
 		return
 	}
-	// The create request cannot turn a skill off. If the follow-up update
-	// fails, the state below still records the skill, so Terraform taints it
-	// instead of losing track of it.
+	// The create request cannot turn a skill off or set its access list. If
+	// a follow-up request fails, the state below still records the skill, so
+	// Terraform taints it instead of losing track of it.
 	if !plan.Enabled.ValueBool() {
 		disabled, err := r.experimentalClient().UpdateOrganizationSkill(ctx, organizationID, skill.Name, codersdk.UpdateSkillRequest{
 			Enabled: plan.Enabled.ValueBoolPointer(),
@@ -207,7 +210,8 @@ func (r *AgentsSkillResource) Create(ctx context.Context, req resource.CreateReq
 			skill = disabled
 		}
 	}
-	state := agentsSkillState(plan.OrganizationID, skill)
+	acl := r.syncACL(ctx, organizationID, skill.Name, plan.ACL, &resp.Diagnostics)
+	state := agentsSkillState(plan.OrganizationID, skill, acl)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -217,7 +221,8 @@ func (r *AgentsSkillResource) Read(ctx context.Context, req resource.ReadRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	skill, err := r.experimentalClient().OrganizationSkillByName(ctx, state.OrganizationID.ValueUUID(), state.Name.ValueString())
+	organizationID := state.OrganizationID.ValueUUID()
+	skill, err := r.experimentalClient().OrganizationSkillByName(ctx, organizationID, state.Name.ValueString())
 	if err != nil {
 		if isNotFound(err) {
 			resp.Diagnostics.AddWarning("Client Warning", fmt.Sprintf("Skill %q not found. Marking as deleted.", state.Name.ValueString()))
@@ -227,7 +232,11 @@ func (r *AgentsSkillResource) Read(ctx context.Context, req resource.ReadRequest
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read skill, got error: %s", err))
 		return
 	}
-	refreshed := agentsSkillState(state.OrganizationID, skill)
+	users, groups, ok := r.readACL(ctx, organizationID, skill.Name, &resp.Diagnostics)
+	if !ok {
+		return
+	}
+	refreshed := agentsSkillState(state.OrganizationID, skill, agentsACLValue(users, groups))
 	resp.Diagnostics.Append(resp.State.Set(ctx, &refreshed)...)
 }
 
@@ -238,22 +247,36 @@ func (r *AgentsSkillResource) Update(ctx context.Context, req resource.UpdateReq
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	organizationID := state.OrganizationID.ValueUUID()
+	acl := state.ACL
+	if !plan.ACL.Equal(state.ACL) {
+		acl = r.syncACL(ctx, organizationID, state.Name.ValueString(), plan.ACL, &resp.Diagnostics)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+	}
+	contentChanged := !plan.Content.Equal(state.Content)
+	if !contentChanged && plan.Enabled.Equal(state.Enabled) && plan.ModelInvocable.Equal(state.ModelInvocable) {
+		state.ACL = acl
+		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+		return
+	}
 	// Content is sent only when it changes, so that a settings change does
 	// not depend on the stored content passing the server's validation again.
 	updateReq := codersdk.UpdateSkillRequest{
 		Enabled:        boolPtrOrNil(plan.Enabled),
 		ModelInvocable: boolPtrOrNil(plan.ModelInvocable),
 	}
-	if !plan.Content.Equal(state.Content) {
+	if contentChanged {
 		updateReq.Content = stringPtrOrNil(plan.Content)
 	}
 	tflog.Info(ctx, "updating organization skill", map[string]any{"id": state.ID.ValueString()})
-	skill, err := r.experimentalClient().UpdateOrganizationSkill(ctx, state.OrganizationID.ValueUUID(), state.Name.ValueString(), updateReq)
+	skill, err := r.experimentalClient().UpdateOrganizationSkill(ctx, organizationID, state.Name.ValueString(), updateReq)
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update skill, got error: %s", err))
 		return
 	}
-	updated := agentsSkillState(state.OrganizationID, skill)
+	updated := agentsSkillState(state.OrganizationID, skill, acl)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &updated)...)
 }
 
@@ -284,7 +307,7 @@ func (r *AgentsSkillResource) ImportState(ctx context.Context, req resource.Impo
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("name"), parts[1])...)
 }
 
-func agentsSkillState(organizationID UUID, skill codersdk.Skill) AgentsSkillResourceModel {
+func agentsSkillState(organizationID UUID, skill codersdk.Skill, acl types.Object) AgentsSkillResourceModel {
 	return AgentsSkillResourceModel{
 		ID:             UUIDValue(skill.ID),
 		OrganizationID: organizationID,
@@ -292,6 +315,7 @@ func agentsSkillState(organizationID UUID, skill codersdk.Skill) AgentsSkillReso
 		Content:        types.StringValue(skill.Content),
 		Enabled:        types.BoolValue(skill.Enabled),
 		ModelInvocable: types.BoolValue(skill.ModelInvocable),
+		ACL:            acl,
 	}
 }
 
