@@ -90,6 +90,10 @@ func TestParseAgentsSkillFrontmatter(t *testing.T) {
 			content: "---\nname: 123\n---\nBody.\n",
 			wantErr: "\"name\" must be a string",
 		},
+		"no body": {
+			content: "---\nname: deploy\n---\n \n",
+			wantErr: "no instructions after the frontmatter",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -118,34 +122,48 @@ resource "terraform_data" "content" {
 }
 `
 	for name, tc := range map[string]struct {
-		skillName   string
+		nameExpr    string
 		contentExpr string
 		extra       string
 		apply       bool
 		wantError   string
 	}{
 		"name differs from frontmatter": {
-			skillName:   "deploy",
+			nameExpr:    `"deploy"`,
 			contentExpr: strconv.Quote(testAgentsSkillContent("other", "", "Body.")),
 			wantError:   "Skill Name Mismatch",
 		},
 		"content without frontmatter": {
-			skillName:   "deploy",
+			nameExpr:    `"deploy"`,
 			contentExpr: `"Body."`,
 			wantError:   "Invalid Skill Content",
 		},
 		"name is not kebab case": {
-			skillName:   "Deploy_Skill",
+			nameExpr:    `"Deploy_Skill"`,
 			contentExpr: strconv.Quote(testAgentsSkillContent("Deploy_Skill", "", "Body.")),
 			wantError:   "Invalid Attribute Value Match",
 		},
 		"content over 64 KiB": {
-			skillName:   "deploy",
+			nameExpr:    `"deploy"`,
 			contentExpr: strconv.Quote(testAgentsSkillContent("deploy", "", strings.Repeat("a", 64*1024))),
 			wantError:   "Invalid Attribute Value Length",
 		},
+		"name over 256 bytes": {
+			nameExpr:    strconv.Quote(strings.Repeat("a", 257)),
+			contentExpr: strconv.Quote(testAgentsSkillContent(strings.Repeat("a", 257), "", "Body.")),
+			wantError:   "Invalid Attribute Value Length",
+		},
+		"unknown name is deferred": {
+			nameExpr:    "terraform_data.name.output",
+			contentExpr: strconv.Quote(testAgentsSkillContent("deploy", "", "Body.")),
+			extra: `
+resource "terraform_data" "name" {
+  input = "deploy"
+}
+`,
+		},
 		"unknown content is deferred": {
-			skillName:   "deploy",
+			nameExpr:    `"deploy"`,
 			contentExpr: "terraform_data.content.output",
 			extra:       unknownContent,
 		},
@@ -153,7 +171,7 @@ resource "terraform_data" "content" {
 		// only known at apply time must fail before the create request. The
 		// mock server would fail that request with a different error.
 		"unknown content is validated at apply": {
-			skillName:   "deploy",
+			nameExpr:    `"deploy"`,
 			contentExpr: "terraform_data.content.output",
 			extra:       unknownContent,
 			apply:       true,
@@ -174,10 +192,10 @@ provider "coderd" {
 }
 
 resource "coderd_agents_skill" "test" {
-  name    = %q
+  name    = %s
   content = %s
 }
-`, srv.URL, tc.skillName, tc.contentExpr) + tc.extra,
+`, srv.URL, tc.nameExpr, tc.contentExpr) + tc.extra,
 				PlanOnly: !tc.apply,
 			}
 			if tc.wantError != "" {
@@ -233,8 +251,7 @@ func TestAccAgentsSkillResourceCreateFollowUpFails(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct {
-		extra string
-		// fail is the follow-up request that Coder rejects.
+		extra     string
 		fail      string
 		wantError string
 	}{
@@ -506,8 +523,6 @@ resource "coderd_agents_skill" "test" {
 `, url, token, name, content, extra)
 }
 
-// checkAgentsSkill asserts the skill that Coder stores, and that state
-// reports the same settings.
 func checkAgentsSkill(ctx context.Context, exp *codersdk.ExperimentalClient, organizationID uuid.UUID, name, content string, enabled, modelInvocable bool) resource.TestCheckFunc {
 	return resource.ComposeAggregateTestCheckFunc(
 		resource.TestCheckResourceAttr(agentsSkillResourceAddr, "enabled", strconv.FormatBool(enabled)),
@@ -526,8 +541,6 @@ func checkAgentsSkill(ctx context.Context, exp *codersdk.ExperimentalClient, org
 	)
 }
 
-// checkAgentsSkillACL asserts the access list that Coder stores, and that
-// state reports the same one.
 func checkAgentsSkillACL(ctx context.Context, exp *codersdk.ExperimentalClient, organizationID uuid.UUID, name string, users, groups []uuid.UUID) resource.TestCheckFunc {
 	return checkAgentsACL(agentsSkillResourceAddr, users, groups, func() (users, groups []uuid.UUID, err error) {
 		acl, err := exp.OrganizationSkillACL(ctx, organizationID, name)
