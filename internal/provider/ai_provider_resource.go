@@ -197,7 +197,7 @@ func (r *AIProviderResource) Schema(ctx context.Context, req resource.SchemaRequ
 				Required:            true,
 			},
 			"api_key_wo": schema.StringAttribute{
-				MarkdownDescription: "Plaintext API key for the provider. Not valid for `bedrock` or `copilot`, or when `settings.bedrock` is set. Optional with `settings.claude_platform_aws`; see that attribute. Removing it from configuration keeps the stored key. Bump `api_key_wo_version` to rotate it, or set it to `\"\"` and bump the version to delete the stored key.",
+				MarkdownDescription: "Plaintext API key for the provider. Not valid for `bedrock` or `copilot`. Optional with `settings.claude_platform_aws`; see that attribute. Removing it from configuration keeps the stored key. Bump `api_key_wo_version` to rotate it, or set it to `\"\"` and bump the version to delete the stored key.",
 				Optional:            true,
 				Sensitive:           true,
 				WriteOnly:           true,
@@ -251,7 +251,7 @@ func (r *AIProviderResource) Schema(ctx context.Context, req resource.SchemaRequ
 						},
 					},
 					"bedrock": schema.SingleNestedAttribute{
-						MarkdownDescription: "AWS Bedrock settings. Valid only for `type = \"bedrock\"` or `type = \"anthropic\"`.",
+						MarkdownDescription: "AWS Bedrock settings. Valid only for `type = \"bedrock\"`.",
 						Optional:            true,
 						Attributes: map[string]schema.Attribute{
 							"region": schema.StringAttribute{
@@ -423,14 +423,8 @@ func (r *AIProviderResource) ValidateConfig(ctx context.Context, req resource.Va
 		)
 	}
 
-	if !data.APIKeyWO.IsNull() && !data.APIKeyWO.IsUnknown() {
-		switch {
-		case providerType == codersdk.AIProviderTypeBedrock || providerType == codersdk.AIProviderTypeCopilot:
-			resp.Diagnostics.AddAttributeError(path.Root("api_key_wo"), "Invalid Attribute Combination", fmt.Sprintf("`api_key_wo` must not be configured when `type` is `%s`.", providerType))
-		case data.bedrock() != nil:
-			// The server rejects api_keys whenever settings.bedrock is set.
-			resp.Diagnostics.AddAttributeError(path.Root("api_key_wo"), "Invalid Attribute Combination", "`api_key_wo` must not be configured when `settings.bedrock` is set; Bedrock-backed providers authenticate via `settings.bedrock`.")
-		}
+	if !data.APIKeyWO.IsNull() && !data.APIKeyWO.IsUnknown() && (providerType == codersdk.AIProviderTypeBedrock || providerType == codersdk.AIProviderTypeCopilot) {
+		resp.Diagnostics.AddAttributeError(path.Root("api_key_wo"), "Invalid Attribute Combination", fmt.Sprintf("`api_key_wo` must not be configured when `type` is `%s`.", providerType))
 	}
 
 	bedrock := data.bedrock()
@@ -454,32 +448,31 @@ func (r *AIProviderResource) ValidateConfig(ctx context.Context, req resource.Va
 		return
 	}
 
-	if providerType != codersdk.AIProviderTypeAnthropic && providerType != codersdk.AIProviderTypeBedrock {
-		resp.Diagnostics.AddAttributeError(path.Root("settings").AtName("bedrock"), "Invalid Attribute Combination", "`settings.bedrock` is only valid when `type` is `anthropic` or `bedrock`.")
+	if providerType != codersdk.AIProviderTypeBedrock {
+		resp.Diagnostics.AddAttributeError(path.Root("settings").AtName("bedrock"), "Invalid Attribute Combination", "`settings.bedrock` is only valid when `type` is `bedrock`.")
+		return
 	}
-	if providerType == codersdk.AIProviderTypeBedrock {
-		if !baseURLKnown || bedrock.Region.IsUnknown() || bedrock.RoleARN.IsUnknown() || bedrock.AccessKeyWO.IsUnknown() || bedrock.AccessKeySecretWO.IsUnknown() || bedrock.Protocol.IsUnknown() {
-			return
-		}
-		sdkSettings := codersdk.AIProviderBedrockSettings{
-			Region:          bedrockRegion(baseURL, bedrock.Region, bedrock.Region),
-			Model:           bedrock.Model.ValueString(),
-			SmallFastModel:  bedrock.SmallFastModel.ValueString(),
-			RoleARN:         bedrock.RoleARN.ValueString(),
-			AccessKey:       stringPtrOrNil(bedrock.AccessKeyWO),
-			AccessKeySecret: stringPtrOrNil(bedrock.AccessKeySecretWO),
-			Protocol:        bedrockProtocol(bedrock.Protocol),
-		}
-		if !sdkSettings.IsConfigured() {
-			resp.Diagnostics.AddAttributeError(path.Root("settings").AtName("bedrock"), "Missing Bedrock Settings", "`type = \"bedrock\"` requires Bedrock settings sufficient for the Coder API: set `region` or write-only AWS credentials.")
-		}
-		if sdkSettings.Protocol == codersdk.AIProviderBedrockProtocolMantle && sdkSettings.Region == "" {
-			resp.Diagnostics.AddAttributeError(
-				path.Root("settings").AtName("bedrock").AtName("region"),
-				"Missing Bedrock Region",
-				"`protocol = \"mantle\"` signs requests with AWS SigV4, which requires `region`. The Mantle base URL is not a canonical Bedrock runtime URL, so the region is not derived from `base_url`; set `region` explicitly.",
-			)
-		}
+	if !baseURLKnown || bedrock.Region.IsUnknown() || bedrock.RoleARN.IsUnknown() || bedrock.AccessKeyWO.IsUnknown() || bedrock.AccessKeySecretWO.IsUnknown() || bedrock.Protocol.IsUnknown() {
+		return
+	}
+	sdkSettings := codersdk.AIProviderBedrockSettings{
+		Region:          bedrockRegion(baseURL, bedrock.Region, bedrock.Region),
+		Model:           bedrock.Model.ValueString(),
+		SmallFastModel:  bedrock.SmallFastModel.ValueString(),
+		RoleARN:         bedrock.RoleARN.ValueString(),
+		AccessKey:       stringPtrOrNil(bedrock.AccessKeyWO),
+		AccessKeySecret: stringPtrOrNil(bedrock.AccessKeySecretWO),
+		Protocol:        bedrockProtocol(bedrock.Protocol),
+	}
+	if !sdkSettings.IsConfigured() {
+		resp.Diagnostics.AddAttributeError(path.Root("settings").AtName("bedrock"), "Missing Bedrock Settings", "`type = \"bedrock\"` requires Bedrock settings sufficient for the Coder API: set `region` or write-only AWS credentials.")
+	}
+	if sdkSettings.Protocol == codersdk.AIProviderBedrockProtocolMantle && sdkSettings.Region == "" {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("settings").AtName("bedrock").AtName("region"),
+			"Missing Bedrock Region",
+			"`protocol = \"mantle\"` signs requests with AWS SigV4, which requires `region`. The Mantle base URL is not a canonical Bedrock runtime URL, so the region is not derived from `base_url`; set `region` explicitly.",
+		)
 	}
 }
 
