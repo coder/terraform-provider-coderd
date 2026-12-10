@@ -143,9 +143,9 @@ resource "terraform_data" "content" {
 			contentExpr: strconv.Quote(testAgentsSkillContent("Deploy_Skill", "", "Body.")),
 			wantError:   "Invalid Attribute Value Match",
 		},
-		"content over 64 KiB": {
+		"multibyte content over 64 KiB": {
 			nameExpr:    `"deploy"`,
-			contentExpr: strconv.Quote(testAgentsSkillContent("deploy", "", strings.Repeat("a", 64*1024))),
+			contentExpr: strconv.Quote(testAgentsSkillContent("deploy", "", strings.Repeat("語", 64*1024/3))),
 			wantError:   "Invalid Attribute Value Length",
 		},
 		"name over 256 bytes": {
