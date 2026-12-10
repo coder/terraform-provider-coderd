@@ -248,6 +248,20 @@ func TestAccAgentsSkillResource(t *testing.T) {
 	manualOnly := testAgentsSkillContent("deploy", "disable-model-invocation: true\n", "Run the deploy checklist, then post in #releases.")
 	renamed := testAgentsSkillContent("deploy-v2", "", "Run the deploy checklist, then post in #releases.")
 
+	member, err := client.CreateUserWithOrgs(ctx, codersdk.CreateUserRequestWithOrgs{
+		Email:           "skill-acl@coder.com",
+		Username:        "skill-acl",
+		Password:        "SomeSecurePassword!",
+		UserLoginType:   codersdk.LoginTypePassword,
+		OrganizationIDs: []uuid.UUID{org.ID},
+	})
+	require.NoError(t, err, "create an organization member")
+	memberOnly := fmt.Sprintf(`acl = {
+    users  = [%q]
+    groups = []
+  }`, member.ID)
+	everyone, justMember := []uuid.UUID{org.ID}, []uuid.UUID{member.ID}
+
 	resource.Test(t, resource.TestCase{
 		IsUnitTest:               true,
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -270,6 +284,7 @@ func TestAccAgentsSkillResource(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(agentsSkillResourceAddr, "organization_id", org.ID.String()),
 					checkAgentsSkill(ctx, exp, org.ID, "deploy", initial, false, true),
+					checkAgentsSkillACL(ctx, exp, org.ID, "deploy", nil, everyone),
 				),
 			},
 			{
@@ -277,6 +292,20 @@ func TestAccAgentsSkillResource(t *testing.T) {
 				Check:  checkAgentsSkill(ctx, exp, org.ID, "deploy", initial, true, true),
 			},
 			{
+				Config: config("deploy", initial, memberOnly),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(agentsSkillResourceAddr, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkAgentsSkill(ctx, exp, org.ID, "deploy", initial, true, true),
+					checkAgentsSkillACL(ctx, exp, org.ID, "deploy", justMember, nil),
+				),
+			},
+			{
+				// With acl removed from the configuration, Terraform leaves
+				// the list as it is.
 				Config: config("deploy", edited, ""),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
@@ -285,7 +314,10 @@ func TestAccAgentsSkillResource(t *testing.T) {
 						plancheck.ExpectKnownValue(agentsSkillResourceAddr, tfjsonpath.New("model_invocable"), knownvalue.Bool(true)),
 					},
 				},
-				Check: checkAgentsSkill(ctx, exp, org.ID, "deploy", edited, true, true),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkAgentsSkill(ctx, exp, org.ID, "deploy", edited, true, true),
+					checkAgentsSkillACL(ctx, exp, org.ID, "deploy", justMember, nil),
+				),
 			},
 			{
 				Config: config("deploy", manualOnly, ""),
@@ -315,14 +347,20 @@ func TestAccAgentsSkillResource(t *testing.T) {
 						ModelInvocable: new(false),
 					})
 					require.NoError(t, err, "change the skill outside Terraform")
+					require.NoError(t, exp.UpdateOrganizationSkillACL(ctx, org.ID, "deploy", codersdk.UpdateOrganizationSkillACLRequest{
+						GroupRoles: map[string]codersdk.OrganizationSkillRole{org.ID.String(): codersdk.OrganizationSkillRoleRead},
+					}), "change the access list outside Terraform")
 				},
-				Config: config("deploy", edited, ""),
+				Config: config("deploy", edited, memberOnly),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(agentsSkillResourceAddr, plancheck.ResourceActionUpdate),
 					},
 				},
-				Check: checkAgentsSkill(ctx, exp, org.ID, "deploy", edited, true, true),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkAgentsSkill(ctx, exp, org.ID, "deploy", edited, true, true),
+					checkAgentsSkillACL(ctx, exp, org.ID, "deploy", justMember, nil),
+				),
 			},
 			{
 				Config: config("deploy-v2", renamed, ""),
@@ -333,6 +371,7 @@ func TestAccAgentsSkillResource(t *testing.T) {
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					checkAgentsSkill(ctx, exp, org.ID, "deploy-v2", renamed, true, true),
+					checkAgentsSkillACL(ctx, exp, org.ID, "deploy-v2", nil, everyone),
 					func(*terraform.State) error {
 						if _, err := exp.OrganizationSkillByName(ctx, org.ID, "deploy"); !isNotFound(err) {
 							return fmt.Errorf("expected the replaced skill to be deleted, got error: %v", err)
@@ -345,13 +384,16 @@ func TestAccAgentsSkillResource(t *testing.T) {
 				PreConfig: func() {
 					require.NoError(t, exp.DeleteOrganizationSkill(ctx, org.ID, "deploy-v2"), "delete the skill outside Terraform")
 				},
-				Config: config("deploy-v2", renamed, ""),
+				Config: config("deploy-v2", renamed, memberOnly),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(agentsSkillResourceAddr, plancheck.ResourceActionCreate),
 					},
 				},
-				Check: checkAgentsSkill(ctx, exp, org.ID, "deploy-v2", renamed, true, true),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkAgentsSkill(ctx, exp, org.ID, "deploy-v2", renamed, true, true),
+					checkAgentsSkillACL(ctx, exp, org.ID, "deploy-v2", justMember, nil),
+				),
 			},
 		},
 	})
@@ -394,4 +436,31 @@ func checkAgentsSkill(ctx context.Context, exp *codersdk.ExperimentalClient, org
 			return nil
 		},
 	)
+}
+
+// checkAgentsSkillACL asserts the access list that Coder stores, and that
+// state reports the same one.
+func checkAgentsSkillACL(ctx context.Context, exp *codersdk.ExperimentalClient, organizationID uuid.UUID, name string, users, groups []uuid.UUID) resource.TestCheckFunc {
+	checks := []resource.TestCheckFunc{
+		resource.TestCheckResourceAttr(agentsSkillResourceAddr, "acl.users.#", strconv.Itoa(len(users))),
+		resource.TestCheckResourceAttr(agentsSkillResourceAddr, "acl.groups.#", strconv.Itoa(len(groups))),
+	}
+	for _, id := range users {
+		checks = append(checks, resource.TestCheckTypeSetElemAttr(agentsSkillResourceAddr, "acl.users.*", id.String()))
+	}
+	for _, id := range groups {
+		checks = append(checks, resource.TestCheckTypeSetElemAttr(agentsSkillResourceAddr, "acl.groups.*", id.String()))
+	}
+	checks = append(checks, func(*terraform.State) error {
+		acl, err := exp.OrganizationSkillACL(ctx, organizationID, name)
+		if err != nil {
+			return err
+		}
+		got, want := agentsACLValue(agentsSkillACLIDs(acl)), agentsACLValue(users, groups)
+		if !got.Equal(want) {
+			return fmt.Errorf("access list of skill %q on the server is %s, want %s", name, got, want)
+		}
+		return nil
+	})
+	return resource.ComposeAggregateTestCheckFunc(checks...)
 }

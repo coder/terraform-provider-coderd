@@ -211,7 +211,8 @@ func (r *AgentsModelResource) Schema(ctx context.Context, req resource.SchemaReq
 					agentsModelConfigUseStateIfSemanticallyEqual{},
 				},
 			},
-			"acl": agentsModelACLAttribute(),
+			"acl": agentsACLAttribute("model", "Users and groups that can use this model. Owners and organization admins can use every model. "+
+				"Coder gives the organization's `Everyone` group access to new models."),
 			"created_at": schema.Int64Attribute{
 				MarkdownDescription: "Creation timestamp as Unix seconds.",
 				Computed:            true,

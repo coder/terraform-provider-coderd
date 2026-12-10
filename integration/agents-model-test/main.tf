@@ -145,4 +145,9 @@ resource "coderd_agents_skill" "deploy_checklist" {
 
     Check that CI is green on main before you deploy.
   EOT
+
+  acl = {
+    users  = []
+    groups = [coderd_group.agents_users.id]
+  }
 }
