@@ -23,14 +23,15 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// agentsSkillMinVersion is the first Coder release that includes the
-// organization skill API.
 const agentsSkillMinVersion = "2.39.0"
 
-// The server enforces the same size limit and name pattern
-// (workspacesdk.MaxSkillMetaBytes and SkillNameRegex). They are repeated here
-// so that a violation fails at plan time.
-const agentsSkillMaxContentBytes = 64 * 1024
+// The server enforces the same limits and name pattern
+// (skills.ParsePersonalSkillMarkdown). They are repeated here so that a
+// violation fails at plan time.
+const (
+	agentsSkillMaxContentBytes = 64 * 1024
+	agentsSkillMaxNameBytes    = 256
+)
 
 var agentsSkillNamePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
@@ -118,6 +119,7 @@ func (r *AgentsSkillResource) Schema(ctx context.Context, req resource.SchemaReq
 				Required:            true,
 				Validators: []validator.String{
 					stringvalidator.RegexMatches(agentsSkillNamePattern, "must be lowercase alphanumeric words separated by hyphens"),
+					stringvalidator.LengthAtMost(agentsSkillMaxNameBytes),
 				},
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
@@ -169,7 +171,7 @@ func (r *AgentsSkillResource) ValidateConfig(ctx context.Context, req resource.V
 	}
 	name, _, err := parseAgentsSkillFrontmatter(config.Content.ValueString())
 	if err != nil {
-		resp.Diagnostics.AddAttributeError(path.Root("content"), "Invalid Skill Content", fmt.Sprintf("`content` must start with YAML frontmatter that sets `name`: %s.", err))
+		resp.Diagnostics.AddAttributeError(path.Root("content"), "Invalid Skill Content", fmt.Sprintf("`content` is not a valid `SKILL.md`: %s.", err))
 		return
 	}
 	if !config.Name.IsNull() && !config.Name.IsUnknown() && config.Name.ValueString() != name {
@@ -282,6 +284,9 @@ func (r *AgentsSkillResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 	tflog.Info(ctx, "updating organization skill", map[string]any{"id": state.ID.ValueString()})
+	// Coder 2.40 and later keep the stored model_invocable when a PATCH
+	// omits it, even if the new content says otherwise, so every PATCH
+	// sends all three fields.
 	skill, err := r.experimentalClient().UpdateOrganizationSkill(ctx, organizationID, state.Name.ValueString(), codersdk.UpdateSkillRequest{
 		Content:        stringPtrOrNil(plan.Content),
 		Enabled:        boolPtrOrNil(plan.Enabled),
@@ -334,10 +339,8 @@ func agentsSkillState(organizationID UUID, skill codersdk.Skill, acl types.Objec
 	}
 }
 
-// agentsSkillCreateDiag converts an error from the create endpoint into a
-// diagnostic. Coder returns 404 when the organization does not exist, when
-// the token cannot read it, and when the deployment has no organization skill
-// API.
+// Coder returns 404 when the organization does not exist, when the token
+// cannot read it, and when the deployment has no organization skill API.
 func agentsSkillCreateDiag(organizationID uuid.UUID, err error) diag.Diagnostics {
 	var diags diag.Diagnostics
 	if isHTTPNotFound(err) {
@@ -352,9 +355,9 @@ func agentsSkillCreateDiag(organizationID uuid.UUID, err error) diag.Diagnostics
 	return diags
 }
 
-// parseAgentsSkillFrontmatter reads a SKILL.md file's frontmatter the way the
-// server does (workspacesdk.ParseSkillFrontmatter). That package is not
-// imported because it links the workspace networking stack into the provider.
+// parseAgentsSkillFrontmatter reads a SKILL.md file the way the server does
+// (workspacesdk.ParseSkillFrontmatter). That package is not imported because
+// it links the workspace networking stack into the provider.
 func parseAgentsSkillFrontmatter(content string) (name string, modelInvocable bool, err error) {
 	lines := strings.Split(strings.TrimPrefix(content, "\xef\xbb\xbf"), "\n")
 	if strings.TrimSpace(lines[0]) != "---" {
@@ -385,6 +388,9 @@ func parseAgentsSkillFrontmatter(content string) (name string, modelInvocable bo
 	}
 	if name == "" {
 		return "", false, errors.New("frontmatter is missing the required \"name\" field")
+	}
+	if strings.TrimSpace(strings.Join(lines[closing+1:], "\n")) == "" {
+		return "", false, errors.New("no instructions after the frontmatter")
 	}
 	disabled, _ := frontmatter["disable-model-invocation"].(bool)
 	return name, !disabled, nil

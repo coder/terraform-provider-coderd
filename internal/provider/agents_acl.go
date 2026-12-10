@@ -16,10 +16,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 )
 
-// Agents models and organization skills have access lists of the same shape:
-// the users and groups that hold the one role Coder offers. This file owns the
-// acl attribute of both. A resource supplies only its two API calls, as an
-// agentsACL.
 var agentsACLAttrTypes = map[string]attr.Type{
 	"users":  types.SetType{ElemType: UUIDType},
 	"groups": types.SetType{ElemType: UUIDType},
@@ -30,8 +26,6 @@ type agentsACLModel struct {
 	Groups []UUID `tfsdk:"groups"`
 }
 
-// agentsACLAttribute returns the acl attribute of a resource. noun names what
-// the list gives access to, such as "model".
 func agentsACLAttribute(noun, description string) schema.SingleNestedAttribute {
 	return schema.SingleNestedAttribute{
 		MarkdownDescription: description,
@@ -80,13 +74,8 @@ func agentsACLIDSet(ids []uuid.UUID) types.Set {
 	return types.SetValueMust(UUIDType, values)
 }
 
-// agentsACL is the access list of one object, reached through the two API
-// calls that its resource supplies. Role is the SDK's role type for that kind
-// of object.
 type agentsACL[Role ~string] struct {
-	// noun names the object in errors, such as "Agents model".
-	noun string
-	// roleRead is the role of every entry. roleDeleted removes an entry.
+	noun                  string
 	roleRead, roleDeleted Role
 
 	get func(ctx context.Context) (users, groups []uuid.UUID, err error)
@@ -94,8 +83,6 @@ type agentsACL[Role ~string] struct {
 	patch func(ctx context.Context, userRoles, groupRoles map[string]Role) error
 }
 
-// read returns the list that Coder stores. If the request fails, read reports
-// the error and returns null.
 func (a agentsACL[Role]) read(ctx context.Context, diags *diag.Diagnostics) types.Object {
 	users, groups, ok := a.members(ctx, diags)
 	if !ok {
@@ -147,8 +134,6 @@ func (a agentsACL[Role]) members(ctx context.Context, diags *diag.Diagnostics) (
 	return nil, nil, false
 }
 
-// roles returns the sparse update that turns the current entries into the
-// wanted ones, or nil if they already match.
 func (a agentsACL[Role]) roles(current []uuid.UUID, want []UUID) map[string]Role {
 	add, remove := memberDiff(current, want)
 	if len(add) == 0 && len(remove) == 0 {
@@ -164,7 +149,6 @@ func (a agentsACL[Role]) roles(current []uuid.UUID, want []UUID) map[string]Role
 	return roles
 }
 
-// agentsACLIDs returns the ID of each entry of a list from the SDK.
 func agentsACLIDs[Entry any](entries []Entry, id func(Entry) uuid.UUID) []uuid.UUID {
 	ids := make([]uuid.UUID, 0, len(entries))
 	for _, entry := range entries {
