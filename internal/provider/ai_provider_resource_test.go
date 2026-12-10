@@ -331,11 +331,11 @@ func TestAIProviderResourceSchemaValidation(t *testing.T) {
 `,
 			wantError: "must not be configured when `type` is `copilot`",
 		},
-		"settings.bedrock rejected for openai": {
+		"settings.bedrock rejected for anthropic": {
 			body: `resource "coderd_ai_provider" "test" {
-  type     = "openai"
-  name     = "openai-test"
-  base_url = "https://api.openai.com/v1"
+  type     = "anthropic"
+  name     = "anthropic-test"
+  base_url = "https://bedrock-runtime.us-east-1.amazonaws.com"
 
   settings = {
     bedrock = {
@@ -344,7 +344,7 @@ func TestAIProviderResourceSchemaValidation(t *testing.T) {
   }
 }
 `,
-			wantError: "only valid when `type` is `anthropic` or `bedrock`",
+			wantError: "only valid when `type` is `bedrock`",
 		},
 		"invalid base url": {
 			body: `resource "coderd_ai_provider" "test" {
@@ -354,23 +354,6 @@ func TestAIProviderResourceSchemaValidation(t *testing.T) {
 }
 `,
 			wantError: `Invalid Base URL`,
-		},
-		"api key rejected for anthropic with bedrock settings": {
-			body: `resource "coderd_ai_provider" "test" {
-  type               = "anthropic"
-  name               = "anthropic-test"
-  base_url           = "https://api.anthropic.com"
-  api_key_wo         = "sk-test"
-  api_key_wo_version = 1
-
-  settings = {
-    bedrock = {
-      region = "us-east-1"
-    }
-  }
-}
-`,
-			wantError: "settings.bedrock",
 		},
 		"empty settings rejected for non-bedrock": {
 			body: `resource "coderd_ai_provider" "test" {
