@@ -632,9 +632,6 @@ func (r *AgentsMCPServerResource) Update(ctx context.Context, req resource.Updat
 		return
 	}
 	updated := plan.stateFromServer(server, acl)
-	if resp.Diagnostics.HasError() {
-		return
-	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &updated)...)
 }
 

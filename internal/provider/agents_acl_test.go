@@ -112,9 +112,6 @@ func TestAgentsACLSync(t *testing.T) {
 	}
 }
 
-// checkAgentsACL asserts that the acl of the resource at addr holds users and
-// groups in state, and that stored, which reads the list from Coder, returns
-// the same ones.
 func checkAgentsACL(addr string, users, groups []uuid.UUID, stored func() (users, groups []uuid.UUID, err error)) resource.TestCheckFunc {
 	checks := []resource.TestCheckFunc{
 		resource.TestCheckResourceAttr(addr, "acl.users.#", strconv.Itoa(len(users))),
