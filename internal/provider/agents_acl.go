@@ -114,7 +114,7 @@ func (a agentsACL[Role]) sync(ctx context.Context, planned types.Object, diags *
 	if !ok {
 		return types.ObjectNull(agentsACLAttrTypes)
 	}
-	if planned.IsNull() || planned.IsUnknown() {
+	if planned.IsUnknown() {
 		return agentsACLValue(users, groups)
 	}
 	var want agentsACLModel
