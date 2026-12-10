@@ -49,7 +49,7 @@ resource "coderd_agents_skill" "restricted" {
 
 ### Required
 
-- `content` (String) Raw `SKILL.md` content of at most 64 KiB: YAML frontmatter with a `name` and a `description`, followed by the instructions in Markdown. Set `disable-model-invocation: true` in the frontmatter to stop agents from loading the skill on their own.
+- `content` (String) Raw `SKILL.md` content of at most 64 KiB: YAML frontmatter with a `name` and a `description` of at most 4 KiB, followed by the instructions in Markdown. Set `disable-model-invocation: true` in the frontmatter to stop agents from loading the skill on their own.
 - `name` (String) Skill name, as lowercase alphanumeric words separated by hyphens. It must match the `name` in the frontmatter of `content`.
 
 ### Optional
