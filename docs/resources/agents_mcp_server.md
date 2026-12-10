@@ -32,6 +32,10 @@ variable "mcp_api_key" {
   sensitive = true
 }
 
+resource "coderd_group" "search_users" {
+  name = "search-users"
+}
+
 resource "coderd_agents_mcp_server" "example" {
   display_name = "Internal Search"
   slug         = "internal-search"
@@ -46,6 +50,11 @@ resource "coderd_agents_mcp_server" "example" {
   tool_allow_list = ["search", "read_document"]
   enabled         = true
   model_intent    = true
+
+  acl = {
+    users  = []
+    groups = [coderd_group.search_users.id]
+  }
 }
 ```
 
@@ -62,6 +71,7 @@ resource "coderd_agents_mcp_server" "example" {
 
 > **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
 
+- `acl` (Attributes) Users and groups that can use this MCP server. Owners and organization admins can use every MCP server. Coder gives the organization's `Everyone` group access to new MCP servers. (see [below for nested schema](#nestedatt--acl))
 - `allow_in_plan_mode` (Boolean) Whether tools from this server are available in plan mode. Defaults to false.
 - `api_key_header` (String) HTTP header used for API key authentication. It must be configured when creating a server with `auth_type = "api_key"` or changing its auth type to it.
 - `api_key_value_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) API key value. Bump `api_key_value_wo_version` to rotate it.
@@ -92,6 +102,14 @@ resource "coderd_agents_mcp_server" "example" {
 - `created_at` (Number) Unix timestamp when the MCP server configuration was created.
 - `id` (String) MCP server configuration ID.
 - `updated_at` (Number) Unix timestamp when the MCP server configuration was last updated.
+
+<a id="nestedatt--acl"></a>
+### Nested Schema for `acl`
+
+Optional:
+
+- `groups` (Set of String) IDs of groups that can use the MCP server. Required if `acl` is set. Each group must belong to the MCP server's organization. To keep access for the `Everyone` group, include the organization ID.
+- `users` (Set of String) IDs of users that can use the MCP server. Required if `acl` is set. Each user must be a member of the MCP server's organization.
 
 ## Import
 
