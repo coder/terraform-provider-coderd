@@ -1,0 +1,397 @@
+package provider
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/coder/coder/v2/codersdk"
+	"github.com/coder/terraform-provider-coderd/integration"
+	"github.com/google/uuid"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+	"github.com/stretchr/testify/require"
+)
+
+const agentsSkillResourceAddr = "coderd_agents_skill.test"
+
+func TestParseAgentsSkillFrontmatter(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		content            string
+		wantName           string
+		wantModelInvocable bool
+		wantErr            string
+	}{
+		"minimal": {
+			content:            "---\nname: deploy\n---\nBody.\n",
+			wantName:           "deploy",
+			wantModelInvocable: true,
+		},
+		"byte order mark and CRLF": {
+			content:            "\xef\xbb\xbf---\r\nname: deploy\r\ndisable-model-invocation: true\r\n---\r\nBody.\r\n",
+			wantName:           "deploy",
+			wantModelInvocable: false,
+		},
+		"block scalar name": {
+			content:            "---\nname: |\n  deploy\n---\nBody.\n",
+			wantName:           "deploy",
+			wantModelInvocable: true,
+		},
+		"model invocation disabled": {
+			content:            "---\nname: deploy\ndisable-model-invocation: true\n---\nBody.\n",
+			wantName:           "deploy",
+			wantModelInvocable: false,
+		},
+		"model invocation not disabled": {
+			content:            "---\nname: deploy\ndisable-model-invocation: false\n---\nBody.\n",
+			wantName:           "deploy",
+			wantModelInvocable: true,
+		},
+		// The server only honors a YAML boolean, so these stay invocable.
+		"model invocation key is the string yes": {
+			content:            "---\nname: deploy\ndisable-model-invocation: yes\n---\nBody.\n",
+			wantName:           "deploy",
+			wantModelInvocable: true,
+		},
+		"model invocation key is a quoted string": {
+			content:            "---\nname: deploy\ndisable-model-invocation: \"true\"\n---\nBody.\n",
+			wantName:           "deploy",
+			wantModelInvocable: true,
+		},
+		"no frontmatter": {
+			content: "Body.\n",
+			wantErr: "missing opening frontmatter delimiter",
+		},
+		"unclosed frontmatter": {
+			content: "---\nname: deploy\nBody.\n",
+			wantErr: "missing closing frontmatter delimiter",
+		},
+		"invalid YAML": {
+			content: "---\nname: [deploy\n---\nBody.\n",
+			wantErr: "parse frontmatter YAML",
+		},
+		"missing name": {
+			content: "---\ndescription: Deploys.\n---\nBody.\n",
+			wantErr: "missing the required \"name\" field",
+		},
+		"name is not a string": {
+			content: "---\nname: 123\n---\nBody.\n",
+			wantErr: "\"name\" must be a string",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			gotName, gotModelInvocable, err := parseAgentsSkillFrontmatter(tc.content)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantName, gotName)
+			require.Equal(t, tc.wantModelInvocable, gotModelInvocable)
+		})
+	}
+}
+
+func TestAccAgentsSkillResourceValidation(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("Acceptance tests are disabled.")
+	}
+
+	const unknownContent = `
+resource "terraform_data" "content" {
+  input = "---\nname: other\n---\nBody.\n"
+}
+`
+	for name, tc := range map[string]struct {
+		skillName   string
+		contentExpr string
+		extra       string
+		apply       bool
+		wantError   string
+	}{
+		"name differs from frontmatter": {
+			skillName:   "deploy",
+			contentExpr: strconv.Quote(testAgentsSkillContent("other", "", "Body.")),
+			wantError:   "Skill Name Mismatch",
+		},
+		"content without frontmatter": {
+			skillName:   "deploy",
+			contentExpr: `"Body."`,
+			wantError:   "Invalid Skill Content",
+		},
+		"name is not kebab case": {
+			skillName:   "Deploy_Skill",
+			contentExpr: strconv.Quote(testAgentsSkillContent("Deploy_Skill", "", "Body.")),
+			wantError:   "Invalid Attribute Value Match",
+		},
+		"content over 64 KiB": {
+			skillName:   "deploy",
+			contentExpr: strconv.Quote(testAgentsSkillContent("deploy", "", strings.Repeat("a", 64*1024))),
+			wantError:   "Invalid Attribute Value Length",
+		},
+		"unknown content is deferred": {
+			skillName:   "deploy",
+			contentExpr: "terraform_data.content.output",
+			extra:       unknownContent,
+		},
+		// Coder names the skill from the frontmatter, so a mismatch that is
+		// only known at apply time must fail before the create request. The
+		// mock server would fail that request with a different error.
+		"unknown content is validated at apply": {
+			skillName:   "deploy",
+			contentExpr: "terraform_data.content.output",
+			extra:       unknownContent,
+			apply:       true,
+			wantError:   "Skill Name Mismatch",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := newMockServer(nil)
+			defer srv.Close()
+
+			step := resource.TestStep{
+				Config: fmt.Sprintf(`
+provider "coderd" {
+  url   = %q
+  token = "test-token"
+}
+
+resource "coderd_agents_skill" "test" {
+  name    = %q
+  content = %s
+}
+`, srv.URL, tc.skillName, tc.contentExpr) + tc.extra,
+				PlanOnly: !tc.apply,
+			}
+			if tc.wantError != "" {
+				step.ExpectError = regexp.MustCompile(tc.wantError)
+			} else {
+				step.ExpectNonEmptyPlan = true
+			}
+			resource.Test(t, resource.TestCase{
+				IsUnitTest:               true,
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps:                    []resource.TestStep{step},
+			})
+		})
+	}
+}
+
+func TestAccAgentsSkillResourceUnsupportedVersion(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("Acceptance tests are disabled.")
+	}
+
+	mock := newMockServer(nil)
+	defer mock.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/skills") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"Route not found."}`))
+			return
+		}
+		mock.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{{
+			Config:      testAgentsSkillConfig(srv.URL, "test-token", "deploy", testAgentsSkillContent("deploy", "", "Body."), ""),
+			ExpectError: regexp.MustCompile("Unsupported Coder Version"),
+		}},
+	})
+}
+
+func TestAccAgentsSkillResource(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("Acceptance tests are disabled.")
+	}
+
+	ctx := t.Context()
+	client := integration.StartCoder(ctx, t, "agents_skill_acc")
+	exp := codersdk.NewExperimentalClient(client)
+	organizations, err := client.Organizations(ctx)
+	require.NoError(t, err, "list organizations")
+	require.NotEmpty(t, organizations, "first user must belong to an organization")
+	org := organizations[0]
+
+	if _, err := exp.OrganizationSkills(ctx, org.ID); isHTTPNotFound(err) {
+		t.Skip("deployment does not support organization skills")
+	}
+
+	config := func(name, content, extra string) string {
+		return testAgentsSkillConfig(client.URL.String(), client.SessionToken(), name, content, extra)
+	}
+	initial := testAgentsSkillContent("deploy", "", "Run the deploy checklist.")
+	edited := testAgentsSkillContent("deploy", "", "Run the deploy checklist, then post in #releases.")
+	manualOnly := testAgentsSkillContent("deploy", "disable-model-invocation: true\n", "Run the deploy checklist, then post in #releases.")
+	renamed := testAgentsSkillContent("deploy-v2", "", "Run the deploy checklist, then post in #releases.")
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy: func(*terraform.State) error {
+			skills, err := exp.OrganizationSkills(ctx, org.ID)
+			if err != nil {
+				return err
+			}
+			if len(skills) != 0 {
+				return fmt.Errorf("expected no organization skills after destroy, got %v", skills)
+			}
+			return nil
+		},
+		Steps: []resource.TestStep{
+			{
+				// The create request cannot turn a skill off, so this
+				// exercises the follow-up update.
+				Config: config("deploy", initial, "enabled = false"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(agentsSkillResourceAddr, "organization_id", org.ID.String()),
+					checkAgentsSkill(ctx, exp, org.ID, "deploy", initial, false, true),
+				),
+			},
+			{
+				Config: config("deploy", initial, ""),
+				Check:  checkAgentsSkill(ctx, exp, org.ID, "deploy", initial, true, true),
+			},
+			{
+				Config: config("deploy", edited, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(agentsSkillResourceAddr, plancheck.ResourceActionUpdate),
+						plancheck.ExpectKnownValue(agentsSkillResourceAddr, tfjsonpath.New("organization_id"), knownvalue.StringExact(org.ID.String())),
+						plancheck.ExpectKnownValue(agentsSkillResourceAddr, tfjsonpath.New("model_invocable"), knownvalue.Bool(true)),
+					},
+				},
+				Check: checkAgentsSkill(ctx, exp, org.ID, "deploy", edited, true, true),
+			},
+			{
+				Config: config("deploy", manualOnly, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectKnownValue(agentsSkillResourceAddr, tfjsonpath.New("model_invocable"), knownvalue.Bool(false)),
+					},
+				},
+				Check: checkAgentsSkill(ctx, exp, org.ID, "deploy", manualOnly, true, false),
+			},
+			{
+				// Coder 2.40 and later return content rewritten to agree with
+				// the stored setting, so the setting must follow the file.
+				Config: config("deploy", edited, ""),
+				Check:  checkAgentsSkill(ctx, exp, org.ID, "deploy", edited, true, true),
+			},
+			{
+				ResourceName:      agentsSkillResourceAddr,
+				ImportState:       true,
+				ImportStateVerify: true,
+				ImportStateId:     org.Name + "/deploy",
+			},
+			{
+				PreConfig: func() {
+					_, err := exp.UpdateOrganizationSkill(ctx, org.ID, "deploy", codersdk.UpdateSkillRequest{
+						Enabled:        new(false),
+						ModelInvocable: new(false),
+					})
+					require.NoError(t, err, "change the skill outside Terraform")
+				},
+				Config: config("deploy", edited, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(agentsSkillResourceAddr, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: checkAgentsSkill(ctx, exp, org.ID, "deploy", edited, true, true),
+			},
+			{
+				Config: config("deploy-v2", renamed, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(agentsSkillResourceAddr, plancheck.ResourceActionReplace),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkAgentsSkill(ctx, exp, org.ID, "deploy-v2", renamed, true, true),
+					func(*terraform.State) error {
+						if _, err := exp.OrganizationSkillByName(ctx, org.ID, "deploy"); !isNotFound(err) {
+							return fmt.Errorf("expected the replaced skill to be deleted, got error: %v", err)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				PreConfig: func() {
+					require.NoError(t, exp.DeleteOrganizationSkill(ctx, org.ID, "deploy-v2"), "delete the skill outside Terraform")
+				},
+				Config: config("deploy-v2", renamed, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(agentsSkillResourceAddr, plancheck.ResourceActionCreate),
+					},
+				},
+				Check: checkAgentsSkill(ctx, exp, org.ID, "deploy-v2", renamed, true, true),
+			},
+		},
+	})
+}
+
+func testAgentsSkillContent(name, frontmatter, body string) string {
+	return "---\nname: " + name + "\ndescription: Test skill.\n" + frontmatter + "---\n\n" + body + "\n"
+}
+
+func testAgentsSkillConfig(url, token, name, content, extra string) string {
+	return fmt.Sprintf(`
+provider "coderd" {
+  url   = %q
+  token = %q
+}
+
+resource "coderd_agents_skill" "test" {
+  name    = %q
+  content = %q
+  %s
+}
+`, url, token, name, content, extra)
+}
+
+// checkAgentsSkill asserts the skill that Coder stores, and that state
+// reports the same settings.
+func checkAgentsSkill(ctx context.Context, exp *codersdk.ExperimentalClient, organizationID uuid.UUID, name, content string, enabled, modelInvocable bool) resource.TestCheckFunc {
+	return resource.ComposeAggregateTestCheckFunc(
+		resource.TestCheckResourceAttr(agentsSkillResourceAddr, "enabled", strconv.FormatBool(enabled)),
+		resource.TestCheckResourceAttr(agentsSkillResourceAddr, "model_invocable", strconv.FormatBool(modelInvocable)),
+		func(*terraform.State) error {
+			skill, err := exp.OrganizationSkillByName(ctx, organizationID, name)
+			if err != nil {
+				return err
+			}
+			if skill.Content != content || skill.Enabled != enabled || skill.ModelInvocable != modelInvocable {
+				return fmt.Errorf("skill %q on the server has enabled=%t model_invocable=%t content=%q, want enabled=%t model_invocable=%t content=%q",
+					name, skill.Enabled, skill.ModelInvocable, skill.Content, enabled, modelInvocable, content)
+			}
+			return nil
+		},
+	)
+}
