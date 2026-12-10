@@ -200,7 +200,7 @@ func TestIntegration(t *testing.T) {
 		},
 		{
 			name:       "agents-model-test",
-			minVersion: "v2.37.0",
+			minVersion: "v2.39.0",
 			preF:       func(t testing.TB, c *codersdk.Client) {},
 			assertF: func(t testing.TB, c *codersdk.Client) {
 				providers, err := c.AIProviders(ctx)
@@ -311,6 +311,12 @@ func TestIntegration(t *testing.T) {
 				require.Len(t, prices, 1)
 				assert.Equal(t, "anthropic", prices[0].Provider)
 				assert.Equal(t, "claude-sonnet-4-6", prices[0].Model)
+
+				skill, err := exp.OrganizationSkillByName(ctx, organizations[0].ID, "deploy-checklist")
+				require.NoError(t, err)
+				assert.Equal(t, "Checks to run before a production deploy.", skill.Description)
+				assert.True(t, skill.Enabled)
+				assert.True(t, skill.ModelInvocable)
 			},
 		},
 		{
