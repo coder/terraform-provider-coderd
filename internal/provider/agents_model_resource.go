@@ -51,6 +51,27 @@ func (r *AgentsModelResource) experimentalClient() *codersdk.ExperimentalClient 
 	return codersdk.NewExperimentalClient(r.data.Client)
 }
 
+func (r *AgentsModelResource) acl(organizationID, modelID uuid.UUID) agentsACL[codersdk.ChatRole] {
+	client := r.data.Client
+	return agentsACL[codersdk.ChatRole]{
+		noun:        "Agents model",
+		roleRead:    codersdk.ChatRoleRead,
+		roleDeleted: codersdk.ChatRoleDeleted,
+		get: func(ctx context.Context) (users, groups []uuid.UUID, err error) {
+			acl, err := client.ChatModelACL(ctx, organizationID, modelID)
+			users = agentsACLIDs(acl.Users, func(user codersdk.ChatUser) uuid.UUID { return user.ID })
+			groups = agentsACLIDs(acl.Groups, func(group codersdk.ChatGroup) uuid.UUID { return group.ID })
+			return users, groups, err
+		},
+		patch: func(ctx context.Context, userRoles, groupRoles map[string]codersdk.ChatRole) error {
+			return client.UpdateChatModelACL(ctx, organizationID, modelID, codersdk.UpdateChatModelACLRequest{
+				UserRoles:  userRoles,
+				GroupRoles: groupRoles,
+			})
+		},
+	}
+}
+
 // resolveOrganizationID returns organization_id from state, falling back to
 // the planned (configured) value: state written by provider versions that
 // predate organization-scoped chat models lacks it, and Coder 2.37 removed the
@@ -275,7 +296,7 @@ func (r *AgentsModelResource) Create(ctx context.Context, req resource.CreateReq
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	acl := r.syncACL(ctx, organizationID, modelConfig.ID, plan.ACL, &resp.Diagnostics)
+	acl := r.acl(organizationID, modelConfig.ID).sync(ctx, plan.ACL, &resp.Diagnostics)
 	if !resp.Diagnostics.HasError() && !plan.ACL.IsUnknown() {
 		refreshed, err := r.experimentalClient().ChatModel(ctx, organizationID, modelConfig.ID)
 		if err != nil {
@@ -358,11 +379,11 @@ func (r *AgentsModelResource) Read(ctx context.Context, req resource.ReadRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	acl, ok := r.readACL(ctx, organizationID, modelConfigID, &resp.Diagnostics)
-	if !ok {
+	acl := r.acl(organizationID, modelConfigID).read(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
 		return
 	}
-	refreshed := stateFromModelConfig(config, providerType, agentsModelACLValue(acl), &resp.Diagnostics)
+	refreshed := stateFromModelConfig(config, providerType, acl, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -390,7 +411,7 @@ func (r *AgentsModelResource) Update(ctx context.Context, req resource.UpdateReq
 	// carries the final value.
 	acl := state.ACL
 	if !plan.ACL.Equal(state.ACL) {
-		acl = r.syncACL(ctx, organizationID, state.ID.ValueUUID(), plan.ACL, &resp.Diagnostics)
+		acl = r.acl(organizationID, state.ID.ValueUUID()).sync(ctx, plan.ACL, &resp.Diagnostics)
 		if resp.Diagnostics.HasError() {
 			return
 		}

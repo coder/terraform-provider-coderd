@@ -64,6 +64,27 @@ func (r *AgentsSkillResource) experimentalClient() *codersdk.ExperimentalClient 
 	return codersdk.NewExperimentalClient(r.data.Client)
 }
 
+func (r *AgentsSkillResource) acl(organizationID uuid.UUID, name string) agentsACL[codersdk.OrganizationSkillRole] {
+	client := r.experimentalClient()
+	return agentsACL[codersdk.OrganizationSkillRole]{
+		noun:        "skill",
+		roleRead:    codersdk.OrganizationSkillRoleRead,
+		roleDeleted: codersdk.OrganizationSkillRoleDeleted,
+		get: func(ctx context.Context) (users, groups []uuid.UUID, err error) {
+			acl, err := client.OrganizationSkillACL(ctx, organizationID, name)
+			users = agentsACLIDs(acl.Users, func(user codersdk.OrganizationSkillUser) uuid.UUID { return user.ID })
+			groups = agentsACLIDs(acl.Groups, func(group codersdk.OrganizationSkillGroup) uuid.UUID { return group.ID })
+			return users, groups, err
+		},
+		patch: func(ctx context.Context, userRoles, groupRoles map[string]codersdk.OrganizationSkillRole) error {
+			return client.UpdateOrganizationSkillACL(ctx, organizationID, name, codersdk.UpdateOrganizationSkillACLRequest{
+				UserRoles:  userRoles,
+				GroupRoles: groupRoles,
+			})
+		},
+	}
+}
+
 func (r *AgentsSkillResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_agents_skill"
 }
@@ -210,7 +231,7 @@ func (r *AgentsSkillResource) Create(ctx context.Context, req resource.CreateReq
 			skill = disabled
 		}
 	}
-	acl := r.syncACL(ctx, organizationID, skill.Name, plan.ACL, &resp.Diagnostics)
+	acl := r.acl(organizationID, skill.Name).sync(ctx, plan.ACL, &resp.Diagnostics)
 	state := agentsSkillState(plan.OrganizationID, skill, acl)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
@@ -232,11 +253,11 @@ func (r *AgentsSkillResource) Read(ctx context.Context, req resource.ReadRequest
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read skill, got error: %s", err))
 		return
 	}
-	users, groups, ok := r.readACL(ctx, organizationID, skill.Name, &resp.Diagnostics)
-	if !ok {
+	acl := r.acl(organizationID, skill.Name).read(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
 		return
 	}
-	refreshed := agentsSkillState(state.OrganizationID, skill, agentsACLValue(users, groups))
+	refreshed := agentsSkillState(state.OrganizationID, skill, acl)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &refreshed)...)
 }
 
@@ -250,7 +271,7 @@ func (r *AgentsSkillResource) Update(ctx context.Context, req resource.UpdateReq
 	organizationID := state.OrganizationID.ValueUUID()
 	acl := state.ACL
 	if !plan.ACL.Equal(state.ACL) {
-		acl = r.syncACL(ctx, organizationID, state.Name.ValueString(), plan.ACL, &resp.Diagnostics)
+		acl = r.acl(organizationID, state.Name.ValueString()).sync(ctx, plan.ACL, &resp.Diagnostics)
 		if resp.Diagnostics.HasError() {
 			return
 		}

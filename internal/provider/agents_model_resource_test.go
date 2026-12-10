@@ -296,7 +296,7 @@ func TestAgentsModelStateFromModelConfig(t *testing.T) {
 	remote := decodeAgentsModelConfigForTest(t, `{"top_p":0.9,"max_output_tokens":9223372036854775807,"top_k":40}`)
 
 	var diags diag.Diagnostics
-	acl := agentsModelACLValue(codersdk.ChatModelACL{Groups: []codersdk.ChatGroup{{Group: codersdk.Group{ID: organizationID}}}})
+	acl := agentsACLValue(nil, []uuid.UUID{organizationID})
 	state := stateFromModelConfig(codersdk.ChatModel{
 		ID:                   modelConfigID,
 		OrganizationID:       organizationID,
@@ -332,71 +332,6 @@ func TestAgentsModelStateFromModelConfig(t *testing.T) {
 		`{"max_output_tokens":9223372036854775807,"top_k":40,"top_p":0.9}`,
 		state.ModelConfig.ValueString(),
 		"state stores model_config with sorted keys and exact number tokens to match jsonencode byte-for-byte")
-}
-
-func TestAgentsModelACLUpdate(t *testing.T) {
-	t.Parallel()
-
-	orgID := uuid.New()
-	groupID := uuid.New()
-	userA := uuid.New()
-	userB := uuid.New()
-	users := func(ids ...uuid.UUID) []codersdk.ChatUser {
-		out := make([]codersdk.ChatUser, 0, len(ids))
-		for _, id := range ids {
-			out = append(out, codersdk.ChatUser{MinimalUser: codersdk.MinimalUser{ID: id}, Role: codersdk.ChatRoleRead})
-		}
-		return out
-	}
-	groups := func(ids ...uuid.UUID) []codersdk.ChatGroup {
-		out := make([]codersdk.ChatGroup, 0, len(ids))
-		for _, id := range ids {
-			out = append(out, codersdk.ChatGroup{Group: codersdk.Group{ID: id}, Role: codersdk.ChatRoleRead})
-		}
-		return out
-	}
-
-	tests := []struct {
-		name    string
-		current codersdk.ChatModelACL
-		want    agentsACL
-		expect  codersdk.UpdateChatModelACLRequest
-	}{
-		{
-			name:    "ReplaceEveryoneWithGroup",
-			current: codersdk.ChatModelACL{Users: users(), Groups: groups(orgID)},
-			want:    agentsACL{Users: []UUID{}, Groups: []UUID{UUIDValue(groupID)}},
-			expect: codersdk.UpdateChatModelACLRequest{
-				GroupRoles: map[string]codersdk.ChatRole{
-					orgID.String():   codersdk.ChatRoleDeleted,
-					groupID.String(): codersdk.ChatRoleRead,
-				},
-			},
-		},
-		{
-			name:    "SwapUsers",
-			current: codersdk.ChatModelACL{Users: users(userA), Groups: groups()},
-			want:    agentsACL{Users: []UUID{UUIDValue(userB)}, Groups: []UUID{}},
-			expect: codersdk.UpdateChatModelACLRequest{
-				UserRoles: map[string]codersdk.ChatRole{
-					userA.String(): codersdk.ChatRoleDeleted,
-					userB.String(): codersdk.ChatRoleRead,
-				},
-			},
-		},
-		{
-			name:    "Unchanged",
-			current: codersdk.ChatModelACL{Users: users(userA), Groups: groups(groupID)},
-			want:    agentsACL{Users: []UUID{UUIDValue(userA)}, Groups: []UUID{UUIDValue(groupID)}},
-			expect:  codersdk.UpdateChatModelACLRequest{},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			require.Equal(t, tt.expect, agentsModelACLUpdate(tt.current, tt.want))
-		})
-	}
 }
 
 func TestAgentsModelConfigSemanticEquals(t *testing.T) {
@@ -1231,7 +1166,14 @@ resource "coderd_agents_model" "sonnet" {
 			if err != nil {
 				return err
 			}
-			got := agentsModelACLValue(acl)
+			var users, groups []uuid.UUID
+			for _, user := range acl.Users {
+				users = append(users, user.ID)
+			}
+			for _, group := range acl.Groups {
+				groups = append(groups, group.ID)
+			}
+			got := agentsACLValue(users, groups)
 			want := types.ObjectValueMust(agentsACLAttrTypes, map[string]attr.Value{
 				"users":  uuidSetForTest(wantUsers),
 				"groups": uuidSetForTest(wantGroups),

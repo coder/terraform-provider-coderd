@@ -456,7 +456,14 @@ func checkAgentsSkillACL(ctx context.Context, exp *codersdk.ExperimentalClient, 
 		if err != nil {
 			return err
 		}
-		got, want := agentsACLValue(agentsSkillACLIDs(acl)), agentsACLValue(users, groups)
+		var gotUsers, gotGroups []uuid.UUID
+		for _, user := range acl.Users {
+			gotUsers = append(gotUsers, user.ID)
+		}
+		for _, group := range acl.Groups {
+			gotGroups = append(gotGroups, group.ID)
+		}
+		got, want := agentsACLValue(gotUsers, gotGroups), agentsACLValue(users, groups)
 		if !got.Equal(want) {
 			return fmt.Errorf("access list of skill %q on the server is %s, want %s", name, got, want)
 		}
