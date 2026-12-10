@@ -276,23 +276,17 @@ func (r *AgentsSkillResource) Update(ctx context.Context, req resource.UpdateReq
 			return
 		}
 	}
-	contentChanged := !plan.Content.Equal(state.Content)
-	if !contentChanged && plan.Enabled.Equal(state.Enabled) && plan.ModelInvocable.Equal(state.ModelInvocable) {
+	if plan.Content.Equal(state.Content) && plan.Enabled.Equal(state.Enabled) && plan.ModelInvocable.Equal(state.ModelInvocable) {
 		state.ACL = acl
 		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 		return
 	}
-	// Content is sent only when it changes, so that a settings change does
-	// not depend on the stored content passing the server's validation again.
-	updateReq := codersdk.UpdateSkillRequest{
+	tflog.Info(ctx, "updating organization skill", map[string]any{"id": state.ID.ValueString()})
+	skill, err := r.experimentalClient().UpdateOrganizationSkill(ctx, organizationID, state.Name.ValueString(), codersdk.UpdateSkillRequest{
+		Content:        stringPtrOrNil(plan.Content),
 		Enabled:        boolPtrOrNil(plan.Enabled),
 		ModelInvocable: boolPtrOrNil(plan.ModelInvocable),
-	}
-	if contentChanged {
-		updateReq.Content = stringPtrOrNil(plan.Content)
-	}
-	tflog.Info(ctx, "updating organization skill", map[string]any{"id": state.ID.ValueString()})
-	skill, err := r.experimentalClient().UpdateOrganizationSkill(ctx, organizationID, state.Name.ValueString(), updateReq)
+	})
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update skill, got error: %s", err))
 		return
