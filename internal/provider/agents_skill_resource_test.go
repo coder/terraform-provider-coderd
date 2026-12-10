@@ -133,26 +133,6 @@ resource "terraform_data" "content" {
 			contentExpr: strconv.Quote(testAgentsSkillContent("other", "", "Body.")),
 			wantError:   "Skill Name Mismatch",
 		},
-		"content without frontmatter": {
-			nameExpr:    `"deploy"`,
-			contentExpr: `"Body."`,
-			wantError:   "Invalid Skill Content",
-		},
-		"name is not kebab case": {
-			nameExpr:    `"Deploy_Skill"`,
-			contentExpr: strconv.Quote(testAgentsSkillContent("Deploy_Skill", "", "Body.")),
-			wantError:   "Invalid Attribute Value Match",
-		},
-		"multibyte content over 64 KiB": {
-			nameExpr:    `"deploy"`,
-			contentExpr: strconv.Quote(testAgentsSkillContent("deploy", "", strings.Repeat("語", 64*1024/3))),
-			wantError:   "Invalid Attribute Value Length",
-		},
-		"name over 256 bytes": {
-			nameExpr:    strconv.Quote(strings.Repeat("a", 257)),
-			contentExpr: strconv.Quote(testAgentsSkillContent(strings.Repeat("a", 257), "", "Body.")),
-			wantError:   "Invalid Attribute Value Length",
-		},
 		"unknown name is deferred": {
 			nameExpr:    "terraform_data.name.output",
 			contentExpr: strconv.Quote(testAgentsSkillContent("deploy", "", "Body.")),
@@ -202,6 +182,85 @@ resource "coderd_agents_skill" "test" {
 				step.ExpectError = regexp.MustCompile(tc.wantError)
 			} else {
 				step.ExpectNonEmptyPlan = true
+			}
+			resource.Test(t, resource.TestCase{
+				IsUnitTest:               true,
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps:                    []resource.TestStep{step},
+			})
+		})
+	}
+}
+
+// The provider repeats the server's SKILL.md rules so that a bad file fails
+// at plan time. Only the server knows those rules, so each file is sent to it
+// first: the plan must fail exactly when the server refuses the file.
+func TestAccAgentsSkillResourceContentRules(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("Acceptance tests are disabled.")
+	}
+
+	ctx := t.Context()
+	client := integration.StartCoder(ctx, t, "agents_skill_rules_acc")
+	exp := codersdk.NewExperimentalClient(client)
+	organizations, err := client.Organizations(ctx)
+	require.NoError(t, err, "list organizations")
+	require.NotEmpty(t, organizations, "first user must belong to an organization")
+	org := organizations[0]
+
+	if _, err := exp.OrganizationSkills(ctx, org.ID); isHTTPNotFound(err) {
+		t.Skip("deployment does not support organization skills")
+	}
+
+	const head = "---\nname: deploy\n---\n"
+	described := func(description string) string {
+		return "---\nname: deploy\ndescription: " + description + "\n---\nBody.\n"
+	}
+	named := func(name string) string {
+		return "---\nname: " + name + "\n---\nBody.\n"
+	}
+	longName := strings.Repeat("a", 256)
+	for label, tc := range map[string]struct {
+		name    string
+		content string
+	}{
+		"minimal":                               {"deploy", head + "Body.\n"},
+		"byte order mark and CRLF":              {"deploy", "\xef\xbb\xbf---\r\nname: deploy\r\n---\r\nBody.\r\n"},
+		"content of 64 KiB":                     {"deploy", head + strings.Repeat("a", 64*1024-len(head))},
+		"name of 256 bytes":                     {longName, named(longName)},
+		"description of 4096 bytes":             {"deploy", described(strings.Repeat("a", 4096))},
+		"description ends in a line break":      {"deploy", described("|\n  " + strings.Repeat("a", 4096) + "\nlicense: MIT")},
+		"instructions between comments":         {"deploy", head + "<!-- a -->\nBody.\n<!-- b -->\n"},
+		"no frontmatter":                        {"deploy", "Body.\n"},
+		"unclosed frontmatter":                  {"deploy", "---\nname: deploy\nBody.\n"},
+		"frontmatter is not YAML":               {"deploy", named("[deploy")},
+		"no name":                               {"deploy", "---\ndescription: Deploys.\n---\nBody.\n"},
+		"name is a number":                      {"123", named("123")},
+		"name is not kebab case":                {"Deploy_Skill", named("Deploy_Skill")},
+		"name of 257 bytes":                     {longName + "a", named(longName + "a")},
+		"multibyte content over 64 KiB":         {"deploy", head + strings.Repeat("語", 64*1024/3)},
+		"multibyte description over 4096 bytes": {"deploy", described(strings.Repeat("語", 4096/3+1))},
+		"description is a number":               {"deploy", described("123")},
+		"description has no value":              {"deploy", described("")},
+		"only whitespace after the frontmatter": {"deploy", head + " \n"},
+		"only a comment after the frontmatter":  {"deploy", head + "<!-- todo -->\n"},
+	} {
+		t.Run(label, func(t *testing.T) {
+			step := resource.TestStep{
+				Config:   testAgentsSkillConfig(client.URL.String(), client.SessionToken(), tc.name, tc.content, ""),
+				PlanOnly: true,
+			}
+			skill, err := exp.CreateOrganizationSkill(ctx, org.ID, codersdk.CreateSkillRequest{Content: tc.content})
+			if err == nil {
+				require.NoError(t, exp.DeleteOrganizationSkill(ctx, org.ID, skill.Name), "delete the skill")
+				step.ExpectNonEmptyPlan = true
+			} else {
+				var apiErr *codersdk.Error
+				require.ErrorAs(t, err, &apiErr)
+				require.Equal(t, http.StatusBadRequest, apiErr.StatusCode(), "the server must refuse the file, got: %s", err)
+				t.Logf("Coder refuses this file: %s %s", apiErr.Message, apiErr.Detail)
+				step.ExpectError = regexp.MustCompile("Invalid Skill Content|Invalid Attribute Value")
 			}
 			resource.Test(t, resource.TestCase{
 				IsUnitTest:               true,
