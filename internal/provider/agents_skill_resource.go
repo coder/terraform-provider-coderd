@@ -29,11 +29,15 @@ const agentsSkillMinVersion = "2.39.0"
 // (skills.ParsePersonalSkillMarkdown). They are repeated here so that a
 // violation fails at plan time.
 const (
-	agentsSkillMaxContentBytes = 64 * 1024
-	agentsSkillMaxNameBytes    = 256
+	agentsSkillMaxContentBytes     = 64 * 1024
+	agentsSkillMaxNameBytes        = 256
+	agentsSkillMaxDescriptionBytes = 4096
 )
 
-var agentsSkillNamePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+var (
+	agentsSkillNamePattern    = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	agentsSkillCommentPattern = regexp.MustCompile(`<!--[\s\S]*?-->`)
+)
 
 var (
 	_ resource.Resource                   = &AgentsSkillResource{}
@@ -126,7 +130,7 @@ func (r *AgentsSkillResource) Schema(ctx context.Context, req resource.SchemaReq
 				},
 			},
 			"content": schema.StringAttribute{
-				MarkdownDescription: "Raw `SKILL.md` content of at most 64 KiB: YAML frontmatter with a `name` and a `description`, followed by the instructions in Markdown. Set `disable-model-invocation: true` in the frontmatter to stop agents from loading the skill on their own.",
+				MarkdownDescription: "Raw `SKILL.md` content of at most 64 KiB: YAML frontmatter with a `name` and a `description` of at most 4 KiB, followed by the instructions in Markdown. Set `disable-model-invocation: true` in the frontmatter to stop agents from loading the skill on their own.",
 				Required:            true,
 				Validators: []validator.String{
 					stringvalidator.LengthAtMost(agentsSkillMaxContentBytes),
@@ -356,8 +360,9 @@ func agentsSkillCreateDiag(organizationID uuid.UUID, err error) diag.Diagnostics
 }
 
 // parseAgentsSkillFrontmatter reads a SKILL.md file the way the server does
-// (workspacesdk.ParseSkillFrontmatter). That package is not imported because
-// it links the workspace networking stack into the provider.
+// (skills.ParsePersonalSkillMarkdown). The server's packages are not imported
+// because they link the workspace networking stack into the provider, so
+// TestAccAgentsSkillResourceContentRules holds this copy to a real server.
 func parseAgentsSkillFrontmatter(content string) (name string, modelInvocable bool, err error) {
 	lines := strings.Split(strings.TrimPrefix(content, "\xef\xbb\xbf"), "\n")
 	if strings.TrimSpace(lines[0]) != "---" {
@@ -379,19 +384,36 @@ func parseAgentsSkillFrontmatter(content string) (name string, modelInvocable bo
 	if err := yaml.Unmarshal([]byte(strings.Join(lines[1:closing], "\n")), &frontmatter); err != nil {
 		return "", false, fmt.Errorf("parse frontmatter YAML: %w", err)
 	}
-	if value, ok := frontmatter["name"]; ok {
-		name, ok = value.(string)
-		if !ok {
-			return "", false, errors.New("frontmatter field \"name\" must be a string")
-		}
-		name = strings.TrimRight(name, "\r\n")
+	name, err = agentsSkillFrontmatterString(frontmatter, "name")
+	if err != nil {
+		return "", false, err
 	}
 	if name == "" {
 		return "", false, errors.New("frontmatter is missing the required \"name\" field")
 	}
-	if strings.TrimSpace(strings.Join(lines[closing+1:], "\n")) == "" {
-		return "", false, errors.New("no instructions after the frontmatter")
+	description, err := agentsSkillFrontmatterString(frontmatter, "description")
+	if err != nil {
+		return "", false, err
+	}
+	if len(description) > agentsSkillMaxDescriptionBytes {
+		return "", false, fmt.Errorf("frontmatter field \"description\" is %d bytes; the maximum Coder accepts is %d bytes", len(description), agentsSkillMaxDescriptionBytes)
+	}
+	body := agentsSkillCommentPattern.ReplaceAllString(strings.Join(lines[closing+1:], "\n"), "")
+	if strings.TrimSpace(body) == "" {
+		return "", false, errors.New("no instructions after the frontmatter; HTML comments do not count")
 	}
 	disabled, _ := frontmatter["disable-model-invocation"].(bool)
 	return name, !disabled, nil
+}
+
+func agentsSkillFrontmatterString(frontmatter map[string]any, key string) (string, error) {
+	value, ok := frontmatter[key]
+	if !ok {
+		return "", nil
+	}
+	text, ok := value.(string)
+	if !ok {
+		return "", fmt.Errorf("frontmatter field %q must be a string", key)
+	}
+	return strings.TrimRight(text, "\r\n"), nil
 }
