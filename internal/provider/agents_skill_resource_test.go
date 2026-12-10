@@ -45,7 +45,7 @@ func TestParseAgentsSkillFrontmatter(t *testing.T) {
 			wantModelInvocable: false,
 		},
 		"block scalar name": {
-			content:            "---\nname: |\n  deploy\n---\nBody.\n",
+			content:            "---\nname: |\n  deploy\ndescription: Deploys.\n---\nBody.\n",
 			wantName:           "deploy",
 			wantModelInvocable: true,
 		},
