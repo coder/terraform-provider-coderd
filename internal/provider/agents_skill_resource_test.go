@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -220,6 +221,93 @@ func TestAccAgentsSkillResourceUnsupportedVersion(t *testing.T) {
 			ExpectError: regexp.MustCompile("Unsupported Coder Version"),
 		}},
 	})
+}
+
+// TestAccAgentsSkillResourceCreateFollowUpFails covers a request that fails
+// after Coder has stored the new skill. The skill must stay in state, tainted,
+// so that the next apply replaces it.
+func TestAccAgentsSkillResourceCreateFollowUpFails(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("Acceptance tests are disabled.")
+	}
+
+	for name, tc := range map[string]struct {
+		extra string
+		// fail is the follow-up request that Coder rejects.
+		fail      string
+		wantError string
+	}{
+		"ACLUpdate": {
+			extra:     "acl = {\n    users  = [\"11111111-1111-1111-1111-111111111111\"]\n    groups = []\n  }",
+			fail:      "PATCH /deploy/acl",
+			wantError: "Unable to update skill access",
+		},
+		"TurnOff": {
+			extra:     "enabled = false",
+			fail:      "PATCH /deploy",
+			wantError: "unable to turn it off",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			content := testAgentsSkillContent("deploy", "", "Body.")
+			skill := codersdk.Skill{
+				SkillMetadata: codersdk.SkillMetadata{ID: uuid.New(), Name: "deploy", Enabled: true, ModelInvocable: true},
+				Content:       content,
+			}
+			mock := newMockServer(nil)
+			defer mock.Close()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, route, ok := strings.Cut(r.URL.Path, "/skills")
+				if !ok {
+					mock.Config.Handler.ServeHTTP(w, r)
+					return
+				}
+				request := r.Method + " " + route
+				status, body := http.StatusOK, any(skill)
+				switch {
+				case request == tc.fail:
+					status, body = http.StatusInternalServerError, codersdk.Response{Message: "Internal error."}
+				case r.Method == http.MethodPost:
+					status = http.StatusCreated
+				case r.Method == http.MethodDelete, request == "PATCH /deploy/acl":
+					status, body = http.StatusNoContent, nil
+				case request == "GET /deploy/acl":
+					body = codersdk.OrganizationSkillACL{}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				if body != nil {
+					_ = json.NewEncoder(w).Encode(body)
+				}
+			}))
+			defer srv.Close()
+
+			config := testAgentsSkillConfig(srv.URL, "test-token", "deploy", content, tc.extra)
+			resource.Test(t, resource.TestCase{
+				IsUnitTest:               true,
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{
+						Config:      config,
+						ExpectError: regexp.MustCompile(tc.wantError),
+					},
+					{
+						Config:             config,
+						PlanOnly:           true,
+						ExpectNonEmptyPlan: true,
+						ConfigPlanChecks: resource.ConfigPlanChecks{
+							PostApplyPostRefresh: []plancheck.PlanCheck{
+								plancheck.ExpectResourceAction(agentsSkillResourceAddr, plancheck.ResourceActionReplace),
+							},
+						},
+					},
+				},
+			})
+		})
+	}
 }
 
 func TestAccAgentsSkillResource(t *testing.T) {
