@@ -3,13 +3,17 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"strconv"
 	"testing"
 
 	"github.com/coder/coder/v2/codersdk"
 	"github.com/google/uuid"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/stretchr/testify/require"
 )
 
@@ -106,4 +110,32 @@ func TestAgentsACLSync(t *testing.T) {
 			require.Contains(t, diags.Errors()[0].Detail(), tt.wantError)
 		})
 	}
+}
+
+// checkAgentsACL asserts that the acl of the resource at addr holds users and
+// groups in state, and that stored, which reads the list from Coder, returns
+// the same ones.
+func checkAgentsACL(addr string, users, groups []uuid.UUID, stored func() (users, groups []uuid.UUID, err error)) resource.TestCheckFunc {
+	checks := []resource.TestCheckFunc{
+		resource.TestCheckResourceAttr(addr, "acl.users.#", strconv.Itoa(len(users))),
+		resource.TestCheckResourceAttr(addr, "acl.groups.#", strconv.Itoa(len(groups))),
+	}
+	for _, id := range users {
+		checks = append(checks, resource.TestCheckTypeSetElemAttr(addr, "acl.users.*", id.String()))
+	}
+	for _, id := range groups {
+		checks = append(checks, resource.TestCheckTypeSetElemAttr(addr, "acl.groups.*", id.String()))
+	}
+	checks = append(checks, func(*terraform.State) error {
+		gotUsers, gotGroups, err := stored()
+		if err != nil {
+			return err
+		}
+		got, want := agentsACLValue(gotUsers, gotGroups), agentsACLValue(users, groups)
+		if !got.Equal(want) {
+			return fmt.Errorf("access list of %s on the server is %s, want %s", addr, got, want)
+		}
+		return nil
+	})
+	return resource.ComposeAggregateTestCheckFunc(checks...)
 }

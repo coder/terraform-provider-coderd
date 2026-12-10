@@ -529,33 +529,14 @@ func checkAgentsSkill(ctx context.Context, exp *codersdk.ExperimentalClient, org
 // checkAgentsSkillACL asserts the access list that Coder stores, and that
 // state reports the same one.
 func checkAgentsSkillACL(ctx context.Context, exp *codersdk.ExperimentalClient, organizationID uuid.UUID, name string, users, groups []uuid.UUID) resource.TestCheckFunc {
-	checks := []resource.TestCheckFunc{
-		resource.TestCheckResourceAttr(agentsSkillResourceAddr, "acl.users.#", strconv.Itoa(len(users))),
-		resource.TestCheckResourceAttr(agentsSkillResourceAddr, "acl.groups.#", strconv.Itoa(len(groups))),
-	}
-	for _, id := range users {
-		checks = append(checks, resource.TestCheckTypeSetElemAttr(agentsSkillResourceAddr, "acl.users.*", id.String()))
-	}
-	for _, id := range groups {
-		checks = append(checks, resource.TestCheckTypeSetElemAttr(agentsSkillResourceAddr, "acl.groups.*", id.String()))
-	}
-	checks = append(checks, func(*terraform.State) error {
+	return checkAgentsACL(agentsSkillResourceAddr, users, groups, func() (users, groups []uuid.UUID, err error) {
 		acl, err := exp.OrganizationSkillACL(ctx, organizationID, name)
-		if err != nil {
-			return err
-		}
-		var gotUsers, gotGroups []uuid.UUID
 		for _, user := range acl.Users {
-			gotUsers = append(gotUsers, user.ID)
+			users = append(users, user.ID)
 		}
 		for _, group := range acl.Groups {
-			gotGroups = append(gotGroups, group.ID)
+			groups = append(groups, group.ID)
 		}
-		got, want := agentsACLValue(gotUsers, gotGroups), agentsACLValue(users, groups)
-		if !got.Equal(want) {
-			return fmt.Errorf("access list of skill %q on the server is %s, want %s", name, got, want)
-		}
-		return nil
+		return users, groups, err
 	})
-	return resource.ComposeAggregateTestCheckFunc(checks...)
 }

@@ -16,10 +16,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 )
 
-// Agents models and organization skills have access lists of the same shape:
-// the users and groups that hold the one role Coder offers. This file owns the
-// acl attribute of both. A resource supplies only its two API calls, as an
-// agentsACL.
+// Agents models, MCP servers and organization skills have access lists of the
+// same shape: the users and groups that hold the one role Coder offers. This
+// file owns the acl attribute of all three. A resource supplies only its two
+// API calls, as an agentsACL.
 var agentsACLAttrTypes = map[string]attr.Type{
 	"users":  types.SetType{ElemType: UUIDType},
 	"groups": types.SetType{ElemType: UUIDType},

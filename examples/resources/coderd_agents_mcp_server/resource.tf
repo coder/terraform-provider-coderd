@@ -3,6 +3,10 @@ variable "mcp_api_key" {
   sensitive = true
 }
 
+resource "coderd_group" "search_users" {
+  name = "search-users"
+}
+
 resource "coderd_agents_mcp_server" "example" {
   display_name = "Internal Search"
   slug         = "internal-search"
@@ -17,4 +21,9 @@ resource "coderd_agents_mcp_server" "example" {
   tool_allow_list = ["search", "read_document"]
   enabled         = true
   model_intent    = true
+
+  acl = {
+    users  = []
+    groups = [coderd_group.search_users.id]
+  }
 }

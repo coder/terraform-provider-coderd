@@ -74,8 +74,30 @@ type AgentsMCPServerResourceModel struct {
 	ModelIntent                 types.Bool   `tfsdk:"model_intent"`
 	AllowInPlanMode             types.Bool   `tfsdk:"allow_in_plan_mode"`
 	ForwardCoderHeaders         types.Bool   `tfsdk:"forward_coder_headers"`
+	ACL                         types.Object `tfsdk:"acl"`
 	CreatedAt                   types.Int64  `tfsdk:"created_at"`
 	UpdatedAt                   types.Int64  `tfsdk:"updated_at"`
+}
+
+func (r *AgentsMCPServerResource) acl(organizationID, serverID uuid.UUID) agentsACL[codersdk.MCPServerConfigRole] {
+	client := r.data.Client
+	return agentsACL[codersdk.MCPServerConfigRole]{
+		noun:        "MCP server",
+		roleRead:    codersdk.MCPServerConfigRoleRead,
+		roleDeleted: codersdk.MCPServerConfigRoleDeleted,
+		get: func(ctx context.Context) (users, groups []uuid.UUID, err error) {
+			acl, err := client.MCPServerConfigACL(ctx, organizationID, serverID)
+			users = agentsACLIDs(acl.Users, func(user codersdk.MCPServerConfigUser) uuid.UUID { return user.ID })
+			groups = agentsACLIDs(acl.Groups, func(group codersdk.MCPServerConfigGroup) uuid.UUID { return group.ID })
+			return users, groups, err
+		},
+		patch: func(ctx context.Context, userRoles, groupRoles map[string]codersdk.MCPServerConfigRole) error {
+			return client.UpdateMCPServerConfigACL(ctx, organizationID, serverID, codersdk.UpdateMCPServerConfigACLRequest{
+				UserRoles:  userRoles,
+				GroupRoles: groupRoles,
+			})
+		},
+	}
 }
 
 func (r *AgentsMCPServerResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -405,6 +427,8 @@ func (r *AgentsMCPServerResource) Schema(ctx context.Context, req resource.Schem
 				Computed:            true,
 				Default:             booldefault.StaticBool(false),
 			},
+			"acl": agentsACLAttribute("MCP server", "Users and groups that can use this MCP server. Owners and organization admins can use every MCP server. "+
+				"Coder gives the organization's `Everyone` group access to new MCP servers."),
 			"created_at": schema.Int64Attribute{
 				MarkdownDescription: "Unix timestamp when the MCP server configuration was created.",
 				Computed:            true,
@@ -527,15 +551,24 @@ func (r *AgentsMCPServerResource) Create(ctx context.Context, req resource.Creat
 		return
 	}
 	tflog.Info(ctx, "creating MCP server", map[string]any{"organization_id": plan.OrganizationID.ValueString()})
-	server, err := r.data.Client.CreateMCPServerConfig(ctx, plan.OrganizationID.ValueUUID(), createReq)
+	organizationID := plan.OrganizationID.ValueUUID()
+	server, err := r.data.Client.CreateMCPServerConfig(ctx, organizationID, createReq)
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to create MCP server, got error: %s", err))
 		return
 	}
-	state := plan.stateFromServer(server)
-	if resp.Diagnostics.HasError() {
-		return
+	acl := r.acl(organizationID, server.ID).sync(ctx, plan.ACL, &resp.Diagnostics)
+	if !resp.Diagnostics.HasError() && !plan.ACL.IsUnknown() {
+		refreshed, err := r.data.Client.MCPServerConfigByID(ctx, organizationID, server.ID)
+		if err != nil {
+			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read MCP server after updating its access list, got error: %s", err))
+		} else {
+			server = refreshed
+		}
 	}
+	// Save state even on error so Terraform taints the server instead of
+	// orphaning it.
+	state := plan.stateFromServer(server, acl)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -545,7 +578,8 @@ func (r *AgentsMCPServerResource) Read(ctx context.Context, req resource.ReadReq
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	server, err := r.data.Client.MCPServerConfigByID(ctx, state.OrganizationID.ValueUUID(), state.ID.ValueUUID())
+	organizationID := state.OrganizationID.ValueUUID()
+	server, err := r.data.Client.MCPServerConfigByID(ctx, organizationID, state.ID.ValueUUID())
 	if err != nil {
 		if isNotFound(err) {
 			resp.Diagnostics.AddWarning("Client Warning", fmt.Sprintf("MCP server %s not found. Marking as deleted.", state.ID.ValueString()))
@@ -555,10 +589,11 @@ func (r *AgentsMCPServerResource) Read(ctx context.Context, req resource.ReadReq
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read MCP server, got error: %s", err))
 		return
 	}
-	refreshed := state.stateFromServer(server)
+	acl := r.acl(organizationID, server.ID).read(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	refreshed := state.stateFromServer(server, acl)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &refreshed)...)
 }
 
@@ -575,12 +610,28 @@ func (r *AgentsMCPServerResource) Update(ctx context.Context, req resource.Updat
 		return
 	}
 	tflog.Info(ctx, "updating MCP server", map[string]any{"id": state.ID.ValueString()})
-	server, err := r.data.Client.UpdateMCPServerConfig(ctx, state.OrganizationID.ValueUUID(), state.ID.ValueUUID(), updateReq)
+	organizationID, serverID := state.OrganizationID.ValueUUID(), state.ID.ValueUUID()
+	// Write the ACL first: it bumps updated_at, so the server response below
+	// carries the final value.
+	acl := state.ACL
+	if !plan.ACL.Equal(state.ACL) {
+		acl = r.acl(organizationID, serverID).sync(ctx, plan.ACL, &resp.Diagnostics)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+	}
+	var server codersdk.MCPServerConfig
+	var err error
+	if updateReq == (codersdk.UpdateMCPServerConfigRequest{}) {
+		server, err = r.data.Client.MCPServerConfigByID(ctx, organizationID, serverID)
+	} else {
+		server, err = r.data.Client.UpdateMCPServerConfig(ctx, organizationID, serverID, updateReq)
+	}
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update MCP server, got error: %s", err))
 		return
 	}
-	updated := plan.stateFromServer(server)
+	updated := plan.stateFromServer(server, acl)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -797,7 +848,7 @@ func (m AgentsMCPServerResourceModel) updateRequest(ctx context.Context, state, 
 	return req
 }
 
-func (m AgentsMCPServerResourceModel) stateFromServer(server codersdk.MCPServerConfig) AgentsMCPServerResourceModel {
+func (m AgentsMCPServerResourceModel) stateFromServer(server codersdk.MCPServerConfig, acl types.Object) AgentsMCPServerResourceModel {
 	return AgentsMCPServerResourceModel{
 		ID:             UUIDValue(server.ID),
 		OrganizationID: UUIDValue(server.OrganizationID),
@@ -829,6 +880,7 @@ func (m AgentsMCPServerResourceModel) stateFromServer(server codersdk.MCPServerC
 		ModelIntent:                 types.BoolValue(server.ModelIntent),
 		AllowInPlanMode:             types.BoolValue(server.AllowInPlanMode),
 		ForwardCoderHeaders:         types.BoolValue(server.ForwardCoderHeaders),
+		ACL:                         acl,
 		CreatedAt:                   types.Int64Value(server.CreatedAt.Unix()),
 		UpdatedAt:                   types.Int64Value(server.UpdatedAt.Unix()),
 	}
