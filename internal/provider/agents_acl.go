@@ -28,7 +28,7 @@ type agentsACLModel struct {
 
 func agentsACLAttribute(noun, description string) schema.SingleNestedAttribute {
 	return schema.SingleNestedAttribute{
-		MarkdownDescription: description,
+		MarkdownDescription: description + " Terraform removes the users and groups that `acl` does not list. Omit `acl` to leave the access list as it is.",
 		Optional:            true,
 		Computed:            true,
 		PlanModifiers: []planmodifier.Object{
