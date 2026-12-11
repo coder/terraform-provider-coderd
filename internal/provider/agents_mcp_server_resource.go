@@ -427,8 +427,7 @@ func (r *AgentsMCPServerResource) Schema(ctx context.Context, req resource.Schem
 				Computed:            true,
 				Default:             booldefault.StaticBool(false),
 			},
-			"acl": agentsACLAttribute("MCP server", "Users and groups that can use this MCP server. Owners and organization admins can use every MCP server. "+
-				"Coder gives the organization's `Everyone` group access to new MCP servers."),
+			"acl": agentsACLAttribute("MCP server", "Owners and organization admins"),
 			"created_at": schema.Int64Attribute{
 				MarkdownDescription: "Unix timestamp when the MCP server configuration was created.",
 				Computed:            true,
