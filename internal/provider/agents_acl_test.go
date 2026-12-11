@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/coder/coder/v2/codersdk"
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/google/uuid"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -17,7 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAgentsACLUpdate(t *testing.T) {
+func TestAgentsACLSync(t *testing.T) {
 	t.Parallel()
 
 	type role string
@@ -32,7 +34,7 @@ func TestAgentsACLUpdate(t *testing.T) {
 		name             string
 		users, groups    []uuid.UUID // The list that Coder stores.
 		getErr, patchErr error
-		planned, prior   types.Object
+		planned          types.Object
 		wantPatches      []patch
 		want             types.Object
 		wantError        string
@@ -41,13 +43,6 @@ func TestAgentsACLUpdate(t *testing.T) {
 			name:    "OmittedKeepsStoredList",
 			groups:  ids(everyone),
 			planned: types.ObjectUnknown(agentsACLAttrTypes),
-			want:    agentsACLValue(nil, ids(everyone)),
-		},
-		{
-			name:    "PlanEqualToStateSendsNothing",
-			groups:  ids(everyone, group),
-			planned: agentsACLValue(nil, ids(everyone)),
-			prior:   agentsACLValue(nil, ids(everyone)),
 			want:    agentsACLValue(nil, ids(everyone)),
 		},
 		{
@@ -105,9 +100,9 @@ func TestAgentsACLUpdate(t *testing.T) {
 				},
 			}
 			var diags diag.Diagnostics
-			got := acl.update(t.Context(), tt.planned, tt.prior, &diags)
+			got := acl.sync(t.Context(), tt.planned, &diags)
 
-			require.True(t, tt.want.Equal(got), "update returned %s, want %s", got, tt.want)
+			require.True(t, tt.want.Equal(got), "sync returned %s, want %s", got, tt.want)
 			require.Equal(t, tt.wantPatches, patches)
 			if tt.wantError == "" {
 				require.False(t, diags.HasError(), diags.Errors())
@@ -117,6 +112,31 @@ func TestAgentsACLUpdate(t *testing.T) {
 			require.Contains(t, diags.Errors()[0].Detail(), tt.wantError)
 		})
 	}
+}
+
+// An omitted acl plans as the value in state. When Coder's list has changed
+// since the refresh, update must not write the value in state back.
+func TestAgentsACLUpdateKeepsUnmanagedList(t *testing.T) {
+	t.Parallel()
+
+	everyone, group := uuid.New(), uuid.New()
+	prior := agentsACLValue(nil, []uuid.UUID{everyone})
+	acl := agentsACL[string]{
+		roleRead:    "read",
+		roleDeleted: "deleted",
+		get: func(context.Context) ([]uuid.UUID, []uuid.UUID, error) {
+			return nil, []uuid.UUID{everyone, group}, nil
+		},
+		patch: func(_ context.Context, users, groups map[string]string) error {
+			t.Errorf("update changed users %v and groups %v", users, groups)
+			return nil
+		},
+	}
+	var diags diag.Diagnostics
+	got := acl.update(t.Context(), prior, prior, &diags)
+
+	require.True(t, prior.Equal(got), "update returned %s, want %s", got, prior)
+	require.False(t, diags.HasError(), diags.Errors())
 }
 
 func checkAgentsACL(addr string, users, groups []uuid.UUID, stored func() (users, groups []uuid.UUID, err error)) resource.TestCheckFunc {
@@ -135,9 +155,9 @@ func checkAgentsACL(addr string, users, groups []uuid.UUID, stored func() (users
 		if err != nil {
 			return err
 		}
-		got, want := agentsACLValue(gotUsers, gotGroups), agentsACLValue(users, groups)
-		if !got.Equal(want) {
-			return fmt.Errorf("access list of %s on the server is %s, want %s", addr, got, want)
+		anyOrder := cmpopts.SortSlices(func(a, b uuid.UUID) bool { return a.String() < b.String() })
+		if diff := cmp.Diff([][]uuid.UUID{users, groups}, [][]uuid.UUID{gotUsers, gotGroups}, anyOrder, cmpopts.EquateEmpty()); diff != "" {
+			return fmt.Errorf("users and groups in the access list of %s on the server (-want +got):\n%s", addr, diff)
 		}
 		return nil
 	})
