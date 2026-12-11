@@ -17,7 +17,7 @@ Terraform provider for managing a [Coder](https://coder.com) deployment (`regist
 - `internal/provider/provider.go` — `CoderdProvider`, `Configure()`, the resource/data-source registry, and `CoderdProviderData` (shared client + cached feature entitlements).
 - `internal/provider/util.go` — shared helpers: `isNotFound`, `stringValueOrNull`, `memberDiff`, `computeDirectoryHash`, `corsPtr`, `PrintOrNull`.
 - `internal/provider/uuid.go` — custom `UUID` framework type (Terraform can't produce `[]uuid.UUID` from a set directly).
-- `internal/provider/agents_acl.go` — the `acl` attribute that Agents resources share (`coderd_agents_model`, `coderd_agents_skill`): schema, state value, read, and sparse update. A resource supplies only its two SDK calls, as an `agentsACL`.
+- `internal/provider/agents_acl.go` — the `acl` attribute that Agents resources share (`coderd_agents_mcp_server`, `coderd_agents_model`, `coderd_agents_skill`): schema, state value, read, and sparse update. A resource supplies only its two SDK calls, as an `agentsACL`.
 - `internal/provider/provider_test.go`, `provider_headers_test.go` — test harness: `testAccProtoV6ProviderFactories` and `newMockServer(...)`.
 - `docs/` and `examples/` — **generated/curated**; `docs/` is produced by `make gen` and CI fails if it drifts. `examples/resources/<type>/` feeds the docs.
 - `integration/` — container-based integration tests (separate from unit/acceptance) that prove several resources work together end-to-end against a real Dockerized Coder. Add one when you need to cover cross-resource behavior the per-resource tests in `internal/provider` can't.

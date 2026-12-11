@@ -3,11 +3,16 @@ package provider
 import (
 	"bytes"
 	"context"
-	"errors"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"regexp"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"text/template"
 	"time"
@@ -393,7 +398,7 @@ func TestAgentsMCPServerStateFromServer(t *testing.T) {
 		ForwardCoderHeaders: true,
 		CreatedAt:           createdAt,
 		UpdatedAt:           updatedAt,
-	})
+	}, types.ObjectNull(agentsACLAttrTypes))
 
 	require.Equal(t, id, state.ID.ValueUUID())
 	require.Equal(t, organizationID, state.OrganizationID.ValueUUID())
@@ -452,17 +457,7 @@ func TestAccAgentsMCPServerResource(t *testing.T) {
 	organizations, err := client.Organizations(ctx)
 	require.NoError(t, err, "list organizations")
 	require.NotEmpty(t, organizations, "first user must belong to an organization")
-
-	// Main devel builds report the previous minor's version, so a semver minimum
-	// cannot distinguish them from releases that do not have this route.
-	_, err = client.MCPServerConfigs(ctx, organizations[0].ID)
-	if err != nil {
-		var sdkErr *codersdk.Error
-		if errors.As(err, &sdkErr) && sdkErr.StatusCode() == http.StatusNotFound {
-			t.Skipf("deployment does not support org-scoped MCP server configs")
-		}
-		require.NoError(t, err, "probe org-scoped MCP server configs")
-	}
+	skipUnlessAgentsMCPServerEndpoint(ctx, t, client, organizations[0].ID)
 
 	minimal := testAccAgentsMCPServerResourceConfig{
 		URL:         client.URL.String(),
@@ -581,6 +576,9 @@ func TestAccAgentsMCPServerResource(t *testing.T) {
 					resource.TestCheckResourceAttr("coderd_agents_mcp_server.test", "forward_coder_headers", "false"),
 					resource.TestCheckResourceAttr("coderd_agents_mcp_server.test", "tool_allow_list.#", "0"),
 					resource.TestCheckResourceAttr("coderd_agents_mcp_server.test", "tool_deny_list.#", "0"),
+					resource.TestCheckResourceAttr("coderd_agents_mcp_server.test", "acl.users.#", "0"),
+					resource.TestCheckResourceAttr("coderd_agents_mcp_server.test", "acl.groups.#", "1"),
+					resource.TestCheckTypeSetElemAttr("coderd_agents_mcp_server.test", "acl.groups.*", organizations[0].ID.String()),
 					resource.TestCheckResourceAttrSet("coderd_agents_mcp_server.test", "organization_id"),
 					resource.TestCheckResourceAttrSet("coderd_agents_mcp_server.test", "created_at"),
 					resource.TestCheckResourceAttrSet("coderd_agents_mcp_server.test", "updated_at"),
@@ -713,6 +711,235 @@ resource "terraform_data" "nullendpoint" {
 			},
 		},
 	})
+}
+
+// TestAccAgentsMCPServerResourceACL covers the acl attribute against a real
+// deployment: a list that Coder rejects on create leaves the server tainted,
+// and a configured list replaces the default Everyone entry and undoes changes
+// made outside Terraform.
+func TestAccAgentsMCPServerResourceACL(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("Acceptance tests are disabled.")
+	}
+
+	ctx := t.Context()
+	client := integration.StartCoder(ctx, t, "agents_mcp_server_acl_acc")
+	org := accDefaultOrganization(ctx, t, client)
+	skipUnlessAgentsMCPServerEndpoint(ctx, t, client, org.ID)
+	member, err := client.CreateUserWithOrgs(ctx, codersdk.CreateUserRequestWithOrgs{
+		Email:           "mcp-acl@coder.com",
+		Username:        "mcp-acl",
+		Password:        "SomeSecurePassword!",
+		UserLoginType:   codersdk.LoginTypePassword,
+		OrganizationIDs: []uuid.UUID{org.ID},
+	})
+	require.NoError(t, err, "create an organization member")
+
+	const addr = "coderd_agents_mcp_server.test"
+	base := testAccAgentsMCPServerResourceConfig{
+		URL:         client.URL.String(),
+		Token:       client.SessionToken(),
+		DisplayName: "MCP ACL",
+		Slug:        "mcp-acl",
+		ServerURL:   "https://mcp.example.com/v1",
+	}
+	only := func(user uuid.UUID) string {
+		cfg := base
+		cfg.RawConfig = fmt.Sprintf(`  acl = {
+    users  = [%q]
+    groups = []
+  }`, user)
+		return cfg.String(t)
+	}
+
+	// serverID also asserts that the tainted server is gone: the
+	// organization has one MCP server.
+	serverID := func() uuid.UUID {
+		servers, err := client.MCPServerConfigs(ctx, org.ID)
+		require.NoError(t, err, "list MCP servers")
+		require.Len(t, servers, 1)
+		return servers[0].ID
+	}
+	justMember := []uuid.UUID{member.ID}
+	checkACL := func(users, groups []uuid.UUID) resource.TestCheckFunc {
+		return checkAgentsACL(addr, users, groups, func() (users, groups []uuid.UUID, err error) {
+			acl, err := client.MCPServerConfigACL(ctx, org.ID, serverID())
+			for _, user := range acl.Users {
+				users = append(users, user.ID)
+			}
+			for _, group := range acl.Groups {
+				groups = append(groups, group.ID)
+			}
+			return users, groups, err
+		})
+	}
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		TerraformVersionChecks:   testAgentsMCPServerTerraformVersionChecks(),
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				// Coder creates the server, then rejects the list: this user
+				// is not a member of the organization.
+				Config:      only(uuid.New()),
+				ExpectError: regexp.MustCompile("Unable to update MCP server access list"),
+			},
+			{
+				Config: only(member.ID),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionReplace),
+					},
+				},
+				Check: checkACL(justMember, nil),
+			},
+			{
+				PreConfig: func() {
+					require.NoError(t, client.UpdateMCPServerConfigACL(ctx, org.ID, serverID(), codersdk.UpdateMCPServerConfigACLRequest{
+						GroupRoles: map[string]codersdk.MCPServerConfigRole{org.ID.String(): codersdk.MCPServerConfigRoleRead},
+					}), "change the access list outside Terraform")
+				},
+				Config: only(member.ID),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: checkACL(justMember, nil),
+			},
+		},
+	})
+}
+
+// TestAccAgentsMCPServerResourceACLRequests covers two rules that need a fake
+// deployment to observe. State must hold the updated_at that Coder sets when
+// the access list changes; a real deployment sets it within the same second.
+// A change to acl alone must not send an update of the server itself.
+func TestAccAgentsMCPServerResourceACLRequests(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("Acceptance tests are disabled.")
+	}
+
+	const addr = "coderd_agents_mcp_server.test"
+	var (
+		mu     sync.Mutex
+		server = codersdk.MCPServerConfig{
+			ID:             uuid.New(),
+			OrganizationID: uuid.MustParse("00000000-0000-0000-0000-000000000002"),
+			DisplayName:    "MCP Test",
+			Slug:           "mcp-test",
+			URL:            "https://mcp.example.com/v1",
+			Transport:      "streamable_http",
+			AuthType:       "none",
+			Availability:   "default_off",
+			ToolAllowList:  []string{},
+			ToolDenyList:   []string{},
+			CreatedAt:      time.Unix(100, 0),
+			UpdatedAt:      time.Unix(100, 0),
+		}
+		users  = map[string]codersdk.MCPServerConfigRole{}
+		writes []string
+	)
+	mock := newMockServer(nil)
+	defer mock.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, route, ok := strings.Cut(r.URL.Path, "/mcp-servers")
+		if !ok {
+			mock.Config.Handler.ServeHTTP(w, r)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		request := r.Method + " " + strings.TrimPrefix(route, "/"+server.ID.String())
+		if r.Method != http.MethodGet {
+			writes = append(writes, request)
+		}
+		status, body := http.StatusOK, any(server)
+		switch request {
+		case "POST ":
+			status = http.StatusCreated
+		case "DELETE ":
+			status, body = http.StatusNoContent, nil
+		case "GET /acl":
+			var acl codersdk.MCPServerConfigACL
+			for id := range users {
+				acl.Users = append(acl.Users, codersdk.MCPServerConfigUser{MinimalUser: codersdk.MinimalUser{ID: uuid.MustParse(id)}})
+			}
+			body = acl
+		case "PATCH /acl":
+			var req codersdk.UpdateMCPServerConfigACLRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			maps.Copy(users, req.UserRoles)
+			maps.DeleteFunc(users, func(_ string, role codersdk.MCPServerConfigRole) bool {
+				return role == codersdk.MCPServerConfigRoleDeleted
+			})
+			server.UpdatedAt = server.UpdatedAt.Add(time.Second)
+			status, body = http.StatusNoContent, nil
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		if body != nil {
+			_ = json.NewEncoder(w).Encode(body)
+		}
+	}))
+	defer srv.Close()
+
+	config := func(user string) string {
+		return testAgentsMCPServerValidationConfig(srv.URL, fmt.Sprintf(`  acl = {
+    users  = [%q]
+    groups = []
+  }`, user))
+	}
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		TerraformVersionChecks:   testAgentsMCPServerTerraformVersionChecks(),
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config("11111111-1111-1111-1111-111111111111"),
+				Check:  resource.TestCheckResourceAttr(addr, "updated_at", "101"),
+			},
+			{
+				PreConfig: func() {
+					mu.Lock()
+					defer mu.Unlock()
+					writes = nil
+				},
+				Config: config("22222222-2222-2222-2222-222222222222"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "updated_at", "102"),
+					func(*terraform.State) error {
+						mu.Lock()
+						defer mu.Unlock()
+						if !slices.Equal(writes, []string{"PATCH /acl"}) {
+							return fmt.Errorf("expected an access list update and no other write, got %q", writes)
+						}
+						return nil
+					},
+				),
+			},
+		},
+	})
+}
+
+// skipUnlessAgentsMCPServerEndpoint skips on a deployment without the route.
+// Main devel builds report the previous minor's version, so a semver minimum
+// cannot distinguish them from releases that do not have it.
+func skipUnlessAgentsMCPServerEndpoint(ctx context.Context, t *testing.T, client *codersdk.Client, organizationID uuid.UUID) {
+	t.Helper()
+	if _, err := client.MCPServerConfigs(ctx, organizationID); err != nil {
+		if isHTTPNotFound(err) {
+			t.Skip("deployment does not support org-scoped MCP server configs")
+		}
+		require.NoError(t, err, "probe org-scoped MCP server configs")
+	}
 }
 
 type testAccAgentsMCPServerResourceConfig struct {
