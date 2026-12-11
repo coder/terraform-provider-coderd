@@ -336,6 +336,27 @@ func TestIntegration(t *testing.T) {
 			},
 		},
 		{
+			name:       "agents-mcp-server-test",
+			minVersion: "v2.37.0",
+			preF:       func(t testing.TB, c *codersdk.Client) {},
+			assertF: func(t testing.TB, c *codersdk.Client) {
+				organizations, err := c.Organizations(ctx)
+				require.NoError(t, err)
+				require.NotEmpty(t, organizations)
+
+				servers, err := c.MCPServerConfigs(ctx, organizations[0].ID)
+				require.NoError(t, err)
+				require.Len(t, servers, 1)
+				assert.Equal(t, "internal-search", servers[0].Slug)
+				assert.True(t, servers[0].Enabled)
+				acl, err := c.MCPServerConfigACL(ctx, organizations[0].ID, servers[0].ID)
+				require.NoError(t, err)
+				assert.Empty(t, acl.Users)
+				require.Len(t, acl.Groups, 1)
+				assert.Equal(t, "search-users", acl.Groups[0].Name)
+			},
+		},
+		{
 			name:       "ai-budget-test",
 			minVersion: "v2.36.0",
 			preF:       func(t testing.TB, c *codersdk.Client) {},
