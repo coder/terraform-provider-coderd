@@ -203,7 +203,7 @@ func TestIntegration(t *testing.T) {
 			minVersion: "v2.39.0",
 			preF:       func(t testing.TB, c *codersdk.Client) {},
 			assertF: func(t testing.TB, c *codersdk.Client) {
-				providers, err := c.AIProviders(ctx)
+				providers, err := c.AIProviders(ctx, codersdk.AIProvidersFilter{})
 				require.NoError(t, err)
 				require.Len(t, providers, 2)
 
@@ -352,7 +352,7 @@ func TestIntegration(t *testing.T) {
 			minVersion: "v2.36.0",
 			preF:       func(t testing.TB, c *codersdk.Client) {},
 			assertF: func(t testing.TB, c *codersdk.Client) {
-				providers, err := c.AIProviders(ctx)
+				providers, err := c.AIProviders(ctx, codersdk.AIProvidersFilter{})
 				require.NoError(t, err)
 
 				var bedrock *codersdk.AIProvider
