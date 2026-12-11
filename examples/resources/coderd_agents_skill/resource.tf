@@ -9,7 +9,7 @@ resource "coderd_group" "release_managers" {
   name = "release-managers"
 }
 
-// Only release managers can use this skill.
+// Share this skill with one group instead of the whole organization.
 resource "coderd_agents_skill" "restricted" {
   name    = "release-notes"
   content = file("${path.module}/skills/release-notes/SKILL.md")

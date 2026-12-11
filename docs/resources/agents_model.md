@@ -78,7 +78,7 @@ resource "coderd_agents_model" "sonnet" {
 
 ### Optional
 
-- `acl` (Attributes) Users and groups that can use this model. Owners and organization admins can use every model. Coder gives the organization's `Everyone` group access to new models. (see [below for nested schema](#nestedatt--acl))
+- `acl` (Attributes) Users and groups that can use this model. Owners and organization admins can use every model. Coder gives the organization's `Everyone` group access to new models. Terraform removes the users and groups that `acl` does not list. Omit `acl` to leave the access list as it is. (see [below for nested schema](#nestedatt--acl))
 - `compression_threshold` (Number) Percentage of the context window at which Coder should compact chat context. Defaults to 70 and must be between 0 and 100.
 - `display_name` (String) Display name shown in Coder.
 - `enabled` (Boolean) Whether this model configuration is enabled. Defaults to true.
