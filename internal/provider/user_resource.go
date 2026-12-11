@@ -209,16 +209,6 @@ func (r *UserResource) Create(ctx context.Context, req resource.CreateRequest, r
 
 	client := r.data.Client
 
-	me, err := client.User(ctx, codersdk.Me)
-	if err != nil {
-		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to get current user, got error: %s", err))
-		return
-	}
-	if len(me.OrganizationIDs) < 1 {
-		resp.Diagnostics.AddError("Client Error", "User is not associated with any organizations")
-		return
-	}
-
 	tflog.Info(ctx, "creating user")
 	loginType := codersdk.LoginType(data.LoginType.ValueString())
 	if loginType == codersdk.LoginTypePassword && data.Password.IsNull() {
@@ -229,13 +219,15 @@ func (r *UserResource) Create(ctx context.Context, req resource.CreateRequest, r
 		resp.Diagnostics.AddError("Data Error", "Password is only allowed when login_type is 'password'")
 		return
 	}
+	// New users join the provider's default organization. Use
+	// coderd_organization_member to add them to others.
 	user, err := client.CreateUserWithOrgs(ctx, codersdk.CreateUserRequestWithOrgs{
 		Email:           data.Email.ValueString(),
 		Username:        data.Username.ValueString(),
 		Name:            data.Name.ValueString(),
 		Password:        data.Password.ValueString(),
 		UserLoginType:   loginType,
-		OrganizationIDs: []uuid.UUID{me.OrganizationIDs[0]},
+		OrganizationIDs: []uuid.UUID{r.data.DefaultOrganizationID},
 		ServiceAccount:  data.IsServiceAccount.ValueBool(),
 	})
 	if err != nil {
