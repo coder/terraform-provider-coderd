@@ -816,6 +816,7 @@ const (
 )
 
 func workspaceSharingValueFromSettings(settings codersdk.WorkspaceSharingSettings) string {
+	//nolint:staticcheck // Coder before 2.32 only returns sharing_disabled.
 	if settings.SharingDisabled {
 		return workspaceSharingNone
 	}
