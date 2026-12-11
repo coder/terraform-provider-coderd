@@ -26,11 +26,13 @@ type agentsACLModel struct {
 	Groups []UUID `tfsdk:"groups"`
 }
 
-func agentsACLAttribute(noun, description string) schema.SingleNestedAttribute {
+func agentsACLAttribute(noun, alwaysAllowed string) schema.SingleNestedAttribute {
 	return schema.SingleNestedAttribute{
-		MarkdownDescription: description + " Terraform removes the users and groups that `acl` does not list. Omit `acl` to leave the access list as it is.",
-		Optional:            true,
-		Computed:            true,
+		MarkdownDescription: fmt.Sprintf("Users and groups that can use this %[1]s. %[2]s can use every %[1]s. "+
+			"Coder gives the organization's `Everyone` group access to new %[1]ss. "+
+			"Terraform removes the users and groups that `acl` does not list. Omit `acl` to leave the access list as it is.", noun, alwaysAllowed),
+		Optional: true,
+		Computed: true,
 		PlanModifiers: []planmodifier.Object{
 			objectplanmodifier.UseStateForUnknown(),
 		},
@@ -92,10 +94,10 @@ func (a agentsACL[Role]) read(ctx context.Context, diags *diag.Diagnostics) type
 }
 
 // sync makes the list that Coder stores equal to planned and returns the
-// value for state. An omitted acl plans as unknown: sync then changes nothing
-// and returns the stored list. sync diffs against a fresh read, not state, so
-// that it also removes entries that state does not know about. If a request
-// fails, sync reports the error and returns null.
+// value for state. On create, an omitted acl plans as unknown: sync then
+// changes nothing and returns the stored list. sync diffs against a fresh
+// read, not state, so that it also removes entries that state does not know
+// about. If a request fails, sync reports the error and returns null.
 func (a agentsACL[Role]) sync(ctx context.Context, planned types.Object, diags *diag.Diagnostics) types.Object {
 	users, groups, ok := a.members(ctx, diags)
 	if !ok {
