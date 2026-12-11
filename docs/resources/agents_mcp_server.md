@@ -71,7 +71,7 @@ resource "coderd_agents_mcp_server" "example" {
 
 > **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
 
-- `acl` (Attributes) Users and groups that can use this MCP server. Owners and organization admins can use every MCP server. Coder gives the organization's `Everyone` group access to new MCP servers. (see [below for nested schema](#nestedatt--acl))
+- `acl` (Attributes) Users and groups that can use this MCP server. Owners and organization admins can use every MCP server. Coder gives the organization's `Everyone` group access to new MCP servers. Terraform removes the users and groups that `acl` does not list. Omit `acl` to leave the access list as it is. (see [below for nested schema](#nestedatt--acl))
 - `allow_in_plan_mode` (Boolean) Whether tools from this server are available in plan mode. Defaults to false.
 - `api_key_header` (String) HTTP header used for API key authentication. It must be configured when creating a server with `auth_type = "api_key"` or changing its auth type to it.
 - `api_key_value_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) API key value. Bump `api_key_value_wo_version` to rotate it.

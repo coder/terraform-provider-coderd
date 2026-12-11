@@ -613,12 +613,9 @@ func (r *AgentsMCPServerResource) Update(ctx context.Context, req resource.Updat
 	organizationID, serverID := state.OrganizationID.ValueUUID(), state.ID.ValueUUID()
 	// Write the ACL first: it bumps updated_at, so the server response below
 	// carries the final value.
-	acl := state.ACL
-	if !plan.ACL.Equal(state.ACL) {
-		acl = r.acl(organizationID, serverID).sync(ctx, plan.ACL, &resp.Diagnostics)
-		if resp.Diagnostics.HasError() {
-			return
-		}
+	acl := r.acl(organizationID, serverID).update(ctx, plan.ACL, state.ACL, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
 	}
 	var server codersdk.MCPServerConfig
 	var err error
