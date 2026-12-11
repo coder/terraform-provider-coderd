@@ -2,9 +2,7 @@ package provider
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/coder/coder/v2/codersdk"
@@ -20,24 +18,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
-	"gopkg.in/yaml.v3"
 )
 
 const agentsSkillMinVersion = "2.39.0"
-
-// The server enforces the same limits and name pattern
-// (skills.ParsePersonalSkillMarkdown). They are repeated here so that a
-// violation fails at plan time.
-const (
-	agentsSkillMaxContentBytes     = 64 * 1024
-	agentsSkillMaxNameBytes        = 256
-	agentsSkillMaxDescriptionBytes = 4096
-)
-
-var (
-	agentsSkillNamePattern    = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-	agentsSkillCommentPattern = regexp.MustCompile(`<!--[\s\S]*?-->`)
-)
 
 var (
 	_ resource.Resource                   = &AgentsSkillResource{}
@@ -122,8 +105,8 @@ func (r *AgentsSkillResource) Schema(ctx context.Context, req resource.SchemaReq
 				MarkdownDescription: "Skill name, as lowercase alphanumeric words separated by hyphens. It must match the `name` in the frontmatter of `content`.",
 				Required:            true,
 				Validators: []validator.String{
-					stringvalidator.RegexMatches(agentsSkillNamePattern, "must be lowercase alphanumeric words separated by hyphens"),
-					stringvalidator.LengthAtMost(agentsSkillMaxNameBytes),
+					stringvalidator.RegexMatches(codersdk.SkillNamePattern, "must be lowercase alphanumeric words separated by hyphens"),
+					stringvalidator.LengthAtMost(codersdk.MaxSkillNameBytes),
 				},
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
@@ -132,9 +115,6 @@ func (r *AgentsSkillResource) Schema(ctx context.Context, req resource.SchemaReq
 			"content": schema.StringAttribute{
 				MarkdownDescription: "Raw `SKILL.md` content of at most 64 KiB: YAML frontmatter with a `name` and a `description` of at most 4 KiB, followed by the instructions in Markdown. Set `disable-model-invocation: true` in the frontmatter to stop agents from loading the skill on their own.",
 				Required:            true,
-				Validators: []validator.String{
-					stringvalidator.LengthAtMost(agentsSkillMaxContentBytes),
-				},
 			},
 			"enabled": schema.BoolAttribute{
 				MarkdownDescription: "Whether the skill is turned on. Defaults to true.",
@@ -173,13 +153,13 @@ func (r *AgentsSkillResource) ValidateConfig(ctx context.Context, req resource.V
 	if resp.Diagnostics.HasError() || config.Content.IsNull() || config.Content.IsUnknown() {
 		return
 	}
-	name, _, err := parseAgentsSkillFrontmatter(config.Content.ValueString())
+	parsed, err := codersdk.ParseSkillContent(config.Content.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddAttributeError(path.Root("content"), "Invalid Skill Content", fmt.Sprintf("`content` is not a valid `SKILL.md`: %s.", err))
 		return
 	}
-	if !config.Name.IsNull() && !config.Name.IsUnknown() && config.Name.ValueString() != name {
-		resp.Diagnostics.AddAttributeError(path.Root("name"), "Skill Name Mismatch", fmt.Sprintf("`name` is %q, but the frontmatter of `content` sets `name` to %q. Coder names a skill from its frontmatter, so the two must match.", config.Name.ValueString(), name))
+	if !config.Name.IsNull() && !config.Name.IsUnknown() && config.Name.ValueString() != parsed.Name {
+		resp.Diagnostics.AddAttributeError(path.Root("name"), "Skill Name Mismatch", fmt.Sprintf("`name` is %q, but the frontmatter of `content` sets `name` to %q. Coder names a skill from its frontmatter, so the two must match.", config.Name.ValueString(), parsed.Name))
 	}
 }
 
@@ -196,12 +176,7 @@ func (r *AgentsSkillResource) ModifyPlan(ctx context.Context, req resource.Modif
 	if resp.Diagnostics.HasError() || content.IsUnknown() {
 		return
 	}
-	// ValidateConfig reports content that does not parse.
-	_, modelInvocable, err := parseAgentsSkillFrontmatter(content.ValueString())
-	if err != nil {
-		return
-	}
-	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("model_invocable"), modelInvocable)...)
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("model_invocable"), !codersdk.SkillDisablesModelInvocation(content.ValueString()))...)
 }
 
 func (r *AgentsSkillResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -357,63 +332,4 @@ func agentsSkillCreateDiag(organizationID uuid.UUID, err error) diag.Diagnostics
 	}
 	diags.AddError("Client Error", fmt.Sprintf("Unable to create skill, got error: %s", err))
 	return diags
-}
-
-// parseAgentsSkillFrontmatter reads a SKILL.md file the way the server does
-// (skills.ParsePersonalSkillMarkdown). The server's packages are not imported
-// because they link the workspace networking stack into the provider, so
-// TestAccAgentsSkillResourceContentRules holds this copy to a real server.
-func parseAgentsSkillFrontmatter(content string) (name string, modelInvocable bool, err error) {
-	lines := strings.Split(strings.TrimPrefix(content, "\xef\xbb\xbf"), "\n")
-	if strings.TrimSpace(lines[0]) != "---" {
-		return "", false, errors.New("missing opening frontmatter delimiter")
-	}
-	closing := -1
-	for i := 1; i < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) == "---" {
-			closing = i
-			break
-		}
-	}
-	if closing < 0 {
-		return "", false, errors.New("missing closing frontmatter delimiter")
-	}
-	// A typed struct would coerce values that the server rejects or ignores,
-	// such as `name: 123` or `disable-model-invocation: "true"`.
-	var frontmatter map[string]any
-	if err := yaml.Unmarshal([]byte(strings.Join(lines[1:closing], "\n")), &frontmatter); err != nil {
-		return "", false, fmt.Errorf("parse frontmatter YAML: %w", err)
-	}
-	name, err = agentsSkillFrontmatterString(frontmatter, "name")
-	if err != nil {
-		return "", false, err
-	}
-	if name == "" {
-		return "", false, errors.New("frontmatter is missing the required \"name\" field")
-	}
-	description, err := agentsSkillFrontmatterString(frontmatter, "description")
-	if err != nil {
-		return "", false, err
-	}
-	if len(description) > agentsSkillMaxDescriptionBytes {
-		return "", false, fmt.Errorf("frontmatter field \"description\" is %d bytes; the maximum Coder accepts is %d bytes", len(description), agentsSkillMaxDescriptionBytes)
-	}
-	body := agentsSkillCommentPattern.ReplaceAllString(strings.Join(lines[closing+1:], "\n"), "")
-	if strings.TrimSpace(body) == "" {
-		return "", false, errors.New("no instructions after the frontmatter; HTML comments do not count")
-	}
-	disabled, _ := frontmatter["disable-model-invocation"].(bool)
-	return name, !disabled, nil
-}
-
-func agentsSkillFrontmatterString(frontmatter map[string]any, key string) (string, error) {
-	value, ok := frontmatter[key]
-	if !ok {
-		return "", nil
-	}
-	text, ok := value.(string)
-	if !ok {
-		return "", fmt.Errorf("frontmatter field %q must be a string", key)
-	}
-	return strings.TrimRight(text, "\r\n"), nil
 }

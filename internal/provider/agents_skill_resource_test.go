@@ -21,94 +21,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/mod/semver"
 )
 
 const agentsSkillResourceAddr = "coderd_agents_skill.test"
-
-func TestParseAgentsSkillFrontmatter(t *testing.T) {
-	t.Parallel()
-
-	for name, tc := range map[string]struct {
-		content            string
-		wantName           string
-		wantModelInvocable bool
-		wantErr            string
-	}{
-		"minimal": {
-			content:            "---\nname: deploy\n---\nBody.\n",
-			wantName:           "deploy",
-			wantModelInvocable: true,
-		},
-		"byte order mark and CRLF": {
-			content:            "\xef\xbb\xbf---\r\nname: deploy\r\ndisable-model-invocation: true\r\n---\r\nBody.\r\n",
-			wantName:           "deploy",
-			wantModelInvocable: false,
-		},
-		"block scalar name": {
-			content:            "---\nname: |\n  deploy\ndescription: Deploys.\n---\nBody.\n",
-			wantName:           "deploy",
-			wantModelInvocable: true,
-		},
-		"model invocation disabled": {
-			content:            "---\nname: deploy\ndisable-model-invocation: true\n---\nBody.\n",
-			wantName:           "deploy",
-			wantModelInvocable: false,
-		},
-		"model invocation not disabled": {
-			content:            "---\nname: deploy\ndisable-model-invocation: false\n---\nBody.\n",
-			wantName:           "deploy",
-			wantModelInvocable: true,
-		},
-		// The server only honors a YAML boolean, so these stay invocable.
-		"model invocation key is the string yes": {
-			content:            "---\nname: deploy\ndisable-model-invocation: yes\n---\nBody.\n",
-			wantName:           "deploy",
-			wantModelInvocable: true,
-		},
-		"model invocation key is a quoted string": {
-			content:            "---\nname: deploy\ndisable-model-invocation: \"true\"\n---\nBody.\n",
-			wantName:           "deploy",
-			wantModelInvocable: true,
-		},
-		"no frontmatter": {
-			content: "Body.\n",
-			wantErr: "missing opening frontmatter delimiter",
-		},
-		"unclosed frontmatter": {
-			content: "---\nname: deploy\nBody.\n",
-			wantErr: "missing closing frontmatter delimiter",
-		},
-		"invalid YAML": {
-			content: "---\nname: [deploy\n---\nBody.\n",
-			wantErr: "parse frontmatter YAML",
-		},
-		"missing name": {
-			content: "---\ndescription: Deploys.\n---\nBody.\n",
-			wantErr: "missing the required \"name\" field",
-		},
-		"name is not a string": {
-			content: "---\nname: 123\n---\nBody.\n",
-			wantErr: "\"name\" must be a string",
-		},
-		"no body": {
-			content: "---\nname: deploy\n---\n \n",
-			wantErr: "no instructions after the frontmatter",
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			gotName, gotModelInvocable, err := parseAgentsSkillFrontmatter(tc.content)
-			if tc.wantErr != "" {
-				require.ErrorContains(t, err, tc.wantErr)
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, tc.wantName, gotName)
-			require.Equal(t, tc.wantModelInvocable, gotModelInvocable)
-		})
-	}
-}
 
 func TestAccAgentsSkillResourceValidation(t *testing.T) {
 	t.Parallel()
@@ -146,6 +62,18 @@ resource "terraform_data" "name" {
 			nameExpr:    `"deploy"`,
 			contentExpr: "terraform_data.content.output",
 			extra:       unknownContent,
+		},
+		"name is checked while content is unknown": {
+			nameExpr:    `"Deploy_Skill"`,
+			contentExpr: "terraform_data.content.output",
+			extra:       unknownContent,
+			wantError:   "must be lowercase alphanumeric words separated by hyphens",
+		},
+		"name length is checked while content is unknown": {
+			nameExpr:    strconv.Quote(strings.Repeat("a", 257)),
+			contentExpr: "terraform_data.content.output",
+			extra:       unknownContent,
+			wantError:   "string length must be at most 256",
 		},
 		// Coder names the skill from the frontmatter, so a mismatch that is
 		// only known at apply time must fail before the create request. The
@@ -192,9 +120,10 @@ resource "coderd_agents_skill" "test" {
 	}
 }
 
-// The provider repeats the server's SKILL.md rules so that a bad file fails
-// at plan time. Only the server knows those rules, so each file is sent to it
-// first: the plan must fail exactly when the server refuses the file.
+// The provider checks a SKILL.md with the rules of the Coder SDK it was built
+// with, and the server can be older or newer than that SDK. So each file is
+// sent to the server first: the plan must fail exactly when the server refuses
+// the file.
 func TestAccAgentsSkillResourceContentRules(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("TF_ACC") == "" {
@@ -212,6 +141,9 @@ func TestAccAgentsSkillResourceContentRules(t *testing.T) {
 	if _, err := exp.OrganizationSkills(ctx, org.ID); isHTTPNotFound(err) {
 		t.Skip("deployment does not support organization skills")
 	}
+	buildInfo, err := client.BuildInfo(ctx)
+	require.NoError(t, err, "read the Coder version")
+	version := buildInfo.CanonicalVersion()
 
 	const head = "---\nname: deploy\n---\n"
 	described := func(description string) string {
@@ -220,31 +152,45 @@ func TestAccAgentsSkillResourceContentRules(t *testing.T) {
 	named := func(name string) string {
 		return "---\nname: " + name + "\n---\nBody.\n"
 	}
+	keyed := func(value string) string {
+		return "---\nname: deploy\ndisable-model-invocation:" + value + "\n---\nBody.\n"
+	}
 	longName := strings.Repeat("a", 256)
 	for label, tc := range map[string]struct {
 		name    string
 		content string
+		// The first Coder version that refuses the file, when organization
+		// skills are older than that. The SDK applies the rule to every
+		// server, so the plan fails for a file that an older server accepts.
+		since string
 	}{
-		"minimal":                               {"deploy", head + "Body.\n"},
-		"byte order mark and CRLF":              {"deploy", "\xef\xbb\xbf---\r\nname: deploy\r\n---\r\nBody.\r\n"},
-		"content of 64 KiB":                     {"deploy", head + strings.Repeat("a", 64*1024-len(head))},
-		"name of 256 bytes":                     {longName, named(longName)},
-		"description of 4096 bytes":             {"deploy", described(strings.Repeat("a", 4096))},
-		"description ends in a line break":      {"deploy", described("|\n  " + strings.Repeat("a", 4096) + "\nlicense: MIT")},
-		"instructions between comments":         {"deploy", head + "<!-- a -->\nBody.\n<!-- b -->\n"},
-		"no frontmatter":                        {"deploy", "Body.\n"},
-		"unclosed frontmatter":                  {"deploy", "---\nname: deploy\nBody.\n"},
-		"frontmatter is not YAML":               {"deploy", named("[deploy")},
-		"no name":                               {"deploy", "---\ndescription: Deploys.\n---\nBody.\n"},
-		"name is a number":                      {"123", named("123")},
-		"name is not kebab case":                {"Deploy_Skill", named("Deploy_Skill")},
-		"name of 257 bytes":                     {longName + "a", named(longName + "a")},
-		"multibyte content over 64 KiB":         {"deploy", head + strings.Repeat("語", 64*1024/3)},
-		"multibyte description over 4096 bytes": {"deploy", described(strings.Repeat("語", 4096/3+1))},
-		"description is a number":               {"deploy", described("123")},
-		"description has no value":              {"deploy", described("")},
-		"only whitespace after the frontmatter": {"deploy", head + " \n"},
-		"only a comment after the frontmatter":  {"deploy", head + "<!-- todo -->\n"},
+		"minimal":                               {"deploy", head + "Body.\n", ""},
+		"byte order mark and CRLF":              {"deploy", "\xef\xbb\xbf---\r\nname: deploy\r\n---\r\nBody.\r\n", ""},
+		"content of 64 KiB":                     {"deploy", head + strings.Repeat("a", 64*1024-len(head)), ""},
+		"name of 256 bytes":                     {longName, named(longName), ""},
+		"name ends in a line break":             {"deploy", named("|\n  deploy\nlicense: MIT"), ""},
+		"description of 4096 bytes":             {"deploy", described(strings.Repeat("a", 4096)), ""},
+		"description ends in a line break":      {"deploy", described("|\n  " + strings.Repeat("a", 4096) + "\nlicense: MIT"), ""},
+		"instructions between comments":         {"deploy", head + "<!-- a -->\nBody.\n<!-- b -->\n", ""},
+		"no frontmatter":                        {"deploy", "Body.\n", ""},
+		"unclosed frontmatter":                  {"deploy", "---\nname: deploy\nBody.\n", ""},
+		"frontmatter is not YAML":               {"deploy", named("[deploy"), ""},
+		"no name":                               {"deploy", "---\ndescription: Deploys.\n---\nBody.\n", ""},
+		"name is a number":                      {"123", named("123"), ""},
+		"name is not kebab case":                {"Deploy_Skill", named("Deploy_Skill"), ""},
+		"name of 257 bytes":                     {longName + "a", named(longName + "a"), ""},
+		"multibyte content over 64 KiB":         {"deploy", head + strings.Repeat("語", 64*1024/3), ""},
+		"multibyte description over 4096 bytes": {"deploy", described(strings.Repeat("語", 4096/3+1)), ""},
+		"description is a number":               {"deploy", described("123"), ""},
+		"description has no value":              {"deploy", described(""), ""},
+		"only whitespace after the frontmatter": {"deploy", head + " \n", ""},
+		"only a comment after the frontmatter":  {"deploy", head + "<!-- todo -->\n", ""},
+		"frontmatter is a flow mapping":         {"deploy", "---\n{name: deploy}\n---\nBody.\n", ""},
+		"invocation key is the string yes":      {"deploy", keyed(" yes"), ""},
+		"invocation key has no value":           {"deploy", keyed(""), "v2.40.0"},
+		"invocation key is a list":              {"deploy", keyed(" [true]"), "v2.40.0"},
+		"invocation key is a map":               {"deploy", keyed(" {a: true}"), "v2.40.0"},
+		"invocation key is anchored":            {"deploy", keyed(" &a true"), "v2.40.0"},
 	} {
 		t.Run(label, func(t *testing.T) {
 			step := resource.TestStep{
@@ -254,6 +200,9 @@ func TestAccAgentsSkillResourceContentRules(t *testing.T) {
 			skill, err := exp.CreateOrganizationSkill(ctx, org.ID, codersdk.CreateSkillRequest{Content: tc.content})
 			if err == nil {
 				require.NoError(t, exp.DeleteOrganizationSkill(ctx, org.ID, skill.Name), "delete the skill")
+				if tc.since != "" && semver.Compare(version, tc.since) < 0 {
+					t.Skipf("Coder %s accepts this file; the rule is new in %s", version, tc.since)
+				}
 				step.ExpectNonEmptyPlan = true
 			} else {
 				var apiErr *codersdk.Error
