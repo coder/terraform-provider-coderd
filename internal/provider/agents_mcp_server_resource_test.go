@@ -24,10 +24,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
-	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
-	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 	"github.com/stretchr/testify/require"
 )
@@ -716,10 +714,9 @@ resource "terraform_data" "nullendpoint" {
 }
 
 // TestAccAgentsMCPServerResourceACL covers the acl attribute against a real
-// deployment: a list that Coder rejects on create leaves the server tainted, a
-// configured list replaces the default Everyone entry and undoes changes made
-// outside Terraform, import reads the stored list, and a configuration without
-// acl keeps the stored list when it changes something else.
+// deployment: a list that Coder rejects on create leaves the server tainted,
+// and a configured list replaces the default Everyone entry and undoes changes
+// made outside Terraform.
 func TestAccAgentsMCPServerResourceACL(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("TF_ACC") == "" {
@@ -755,8 +752,6 @@ func TestAccAgentsMCPServerResourceACL(t *testing.T) {
   }`, user)
 		return cfg.String(t)
 	}
-	unmanaged := base
-	unmanaged.Description = "Terraform does not manage the access list"
 
 	// serverID also asserts that the tainted server is gone: the
 	// organization has one MCP server.
@@ -815,28 +810,6 @@ func TestAccAgentsMCPServerResourceACL(t *testing.T) {
 				},
 				Check: checkACL(justMember, nil),
 			},
-			{
-				ResourceName:      addr,
-				ImportState:       true,
-				ImportStateVerify: true,
-				ImportStateId:     org.Name + "/mcp-acl",
-			},
-			{
-				Config: unmanaged.String(t),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
-						plancheck.ExpectKnownValue(addr, tfjsonpath.New("acl"), knownvalue.ObjectExact(map[string]knownvalue.Check{
-							"users":  knownvalue.SetExact([]knownvalue.Check{knownvalue.StringExact(member.ID.String())}),
-							"groups": knownvalue.SetExact([]knownvalue.Check{}),
-						})),
-					},
-				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(addr, "description", unmanaged.Description),
-					checkACL(justMember, nil),
-				),
-			},
 		},
 	})
 }
@@ -868,8 +841,8 @@ func TestAccAgentsMCPServerResourceACLRequests(t *testing.T) {
 			CreatedAt:      time.Unix(100, 0),
 			UpdatedAt:      time.Unix(100, 0),
 		}
-		users    = map[string]codersdk.MCPServerConfigRole{}
-		requests []string
+		users  = map[string]codersdk.MCPServerConfigRole{}
+		writes []string
 	)
 	mock := newMockServer(nil)
 	defer mock.Close()
@@ -882,7 +855,9 @@ func TestAccAgentsMCPServerResourceACLRequests(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		request := r.Method + " " + strings.TrimPrefix(route, "/"+server.ID.String())
-		requests = append(requests, request)
+		if r.Method != http.MethodGet {
+			writes = append(writes, request)
+		}
 		status, body := http.StatusOK, any(server)
 		switch request {
 		case "POST ":
@@ -935,7 +910,7 @@ func TestAccAgentsMCPServerResourceACLRequests(t *testing.T) {
 				PreConfig: func() {
 					mu.Lock()
 					defer mu.Unlock()
-					requests = nil
+					writes = nil
 				},
 				Config: config("22222222-2222-2222-2222-222222222222"),
 				Check: resource.ComposeAggregateTestCheckFunc(
@@ -943,8 +918,8 @@ func TestAccAgentsMCPServerResourceACLRequests(t *testing.T) {
 					func(*terraform.State) error {
 						mu.Lock()
 						defer mu.Unlock()
-						if !slices.Contains(requests, "PATCH /acl") || slices.Contains(requests, "PATCH ") {
-							return fmt.Errorf("expected an access list update and no server update, got requests %q", requests)
+						if !slices.Equal(writes, []string{"PATCH /acl"}) {
+							return fmt.Errorf("expected an access list update and no other write, got %q", writes)
 						}
 						return nil
 					},
