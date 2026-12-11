@@ -203,7 +203,7 @@ func (r *AgentsSkillResource) Create(ctx context.Context, req resource.CreateReq
 	// Terraform taints it instead of losing track of it.
 	if !plan.Enabled.ValueBool() {
 		disabled, err := r.experimentalClient().UpdateOrganizationSkill(ctx, organizationID, skill.Name, codersdk.UpdateSkillRequest{
-			Enabled: plan.Enabled.ValueBoolPointer(),
+			Enabled: boolPtrOrNil(plan.Enabled),
 		})
 		if err != nil {
 			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Created skill %q, but unable to turn it off, got error: %s", skill.Name, err))
