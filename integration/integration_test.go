@@ -203,7 +203,7 @@ func TestIntegration(t *testing.T) {
 			minVersion: "v2.37.0",
 			preF:       func(t testing.TB, c *codersdk.Client) {},
 			assertF: func(t testing.TB, c *codersdk.Client) {
-				providers, err := c.AIProviders(ctx)
+				providers, err := c.AIProviders(ctx, codersdk.AIProvidersFilter{})
 				require.NoError(t, err)
 				require.Len(t, providers, 2)
 
@@ -314,6 +314,28 @@ func TestIntegration(t *testing.T) {
 			},
 		},
 		{
+			name:       "agents-skill-test",
+			minVersion: "v2.39.0",
+			preF:       func(t testing.TB, c *codersdk.Client) {},
+			assertF: func(t testing.TB, c *codersdk.Client) {
+				organizations, err := c.Organizations(ctx)
+				require.NoError(t, err)
+				require.NotEmpty(t, organizations)
+
+				exp := codersdk.NewExperimentalClient(c)
+				skill, err := exp.OrganizationSkillByName(ctx, organizations[0].ID, "deploy-checklist")
+				require.NoError(t, err)
+				assert.Equal(t, "Checks to run before a production deploy.", skill.Description)
+				assert.True(t, skill.Enabled)
+				assert.True(t, skill.ModelInvocable)
+				acl, err := exp.OrganizationSkillACL(ctx, organizations[0].ID, skill.Name)
+				require.NoError(t, err)
+				assert.Empty(t, acl.Users)
+				require.Len(t, acl.Groups, 1)
+				assert.Equal(t, "release-managers", acl.Groups[0].Name)
+			},
+		},
+		{
 			name:       "ai-budget-test",
 			minVersion: "v2.36.0",
 			preF:       func(t testing.TB, c *codersdk.Client) {},
@@ -341,7 +363,7 @@ func TestIntegration(t *testing.T) {
 			minVersion: "v2.36.0",
 			preF:       func(t testing.TB, c *codersdk.Client) {},
 			assertF: func(t testing.TB, c *codersdk.Client) {
-				providers, err := c.AIProviders(ctx)
+				providers, err := c.AIProviders(ctx, codersdk.AIProvidersFilter{})
 				require.NoError(t, err)
 
 				var bedrock *codersdk.AIProvider

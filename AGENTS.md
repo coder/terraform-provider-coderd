@@ -17,6 +17,7 @@ Terraform provider for managing a [Coder](https://coder.com) deployment (`regist
 - `internal/provider/provider.go` — `CoderdProvider`, `Configure()`, the resource/data-source registry, and `CoderdProviderData` (shared client + cached feature entitlements).
 - `internal/provider/util.go` — shared helpers: `isNotFound`, `stringValueOrNull`, `memberDiff`, `computeDirectoryHash`, `corsPtr`, `PrintOrNull`.
 - `internal/provider/uuid.go` — custom `UUID` framework type (Terraform can't produce `[]uuid.UUID` from a set directly).
+- `internal/provider/agents_acl.go` — the `acl` attribute that Agents resources share (`coderd_agents_model`, `coderd_agents_skill`): schema, state value, read, and sparse update. A resource supplies only its two SDK calls, as an `agentsACL`.
 - `internal/provider/provider_test.go`, `provider_headers_test.go` — test harness: `testAccProtoV6ProviderFactories` and `newMockServer(...)`.
 - `docs/` and `examples/` — **generated/curated**; `docs/` is produced by `make gen` and CI fails if it drifts. `examples/resources/<type>/` feeds the docs.
 - `integration/` — container-based integration tests (separate from unit/acceptance) that prove several resources work together end-to-end against a real Dockerized Coder. Add one when you need to cover cross-resource behavior the per-resource tests in `internal/provider` can't.
@@ -50,7 +51,7 @@ make testacc               # TF_ACC=1 go test ./... -timeout 120m
 
 **Naming.** Terraform resource types are prefixed with the Coder feature area they belong to so related resources cluster together in configs and docs. Prefer an existing prefix over inventing a new one:
 
-- `coderd_agents_*` — Coder Agents feature area (`coderd_agents_default_model`, `coderd_agents_mcp_server`, `coderd_agents_model`, `coderd_agents_system_prompt`).
+- `coderd_agents_*` — Coder Agents feature area (`coderd_agents_default_model`, `coderd_agents_mcp_server`, `coderd_agents_model`, `coderd_agents_skill`, `coderd_agents_system_prompt`).
 - `coderd_organization_*` — organization-scoped settings (`coderd_organization_group_sync`, `coderd_organization_sync_settings`).
 - `coderd_oauth2_*`, `coderd_workspace_*`, etc. follow the same rule.
 
@@ -99,6 +100,7 @@ The Go file, the `TypeName` (`req.ProviderTypeName + "_<name>"`), the `examples/
 - **Deferral tests:** inject unknown values with a `terraform_data.x.output` reference, then assert the plan succeeds using `PlanOnly: true` + `ExpectNonEmptyPlan: true` (PlanOnly with a non-empty plan otherwise errors with "The non-refresh plan was not empty").
 - **Reproduce the "unknown var" class of bug** with required (no-default) variables via `TestStep.ConfigVariables`: the validate walk evaluates required vars as unknown, which is exactly where the `#305` family of bugs surfaced. Literal-interpolated configs and vars-with-defaults do *not* catch it.
 - **Test `moved` blocks through the real lifecycle, not by invoking the mover directly.** A hand-built `StateMover` request with pre-populated `r.data` proves nothing about RPC ordering — exactly how coder/dogfood#453 slipped through. Use a two-step `resource.Test`: step 1 persists old-schema state via the in-test `legacyCoderdProvider`, step 2 runs the real factories with the `moved` block and asserts plan actions and final state. If the mover checks the source provider address, set `t.Setenv(resource.EnvTfAccProviderNamespace, "coder")` (the harness defaults to `hashicorp/`; precludes `t.Parallel()`).
+- **Test plan-time rules against the server, not against your reading of it.** The rules come from the SDK (`codersdk.ParseSkillContent` for `coderd_agents_skill`) or, when the SDK exports none, from a copy in the provider. In both cases send each sample to a real Coder first and expect the plan to fail exactly when the server refuses it (`TestAccAgentsSkillResourceContentRules`). A hard-coded `ExpectError` only restates the rules: a copy of the `SKILL.md` rules still missed three of them after two review rounds, and the first run of that test found all of them. The SDK holds the rules of one Coder version, so the same test shows when the server has moved ahead of it; when an older server still accepts a sample, skip it by the SDK error that names the rule (`codersdk.ErrSkillInvocationKeyInvalid`) and the version that began to enforce it. (#477)
 - **Acceptance tests** (the server-backed `TestAcc*` ones) share one Coder instance and therefore **cannot run subtests in parallel** — hence golangci's `paralleltest.ignore-missing-subtests: true`. Use `statecheck`/`ConfigPlanChecks` to assert plan/state.
 
 ## Boundaries

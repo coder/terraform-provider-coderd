@@ -20,7 +20,6 @@ import (
 	"github.com/coder/coder/v2/codersdk"
 	"github.com/coder/terraform-provider-coderd/integration"
 	"github.com/google/uuid"
-	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -296,7 +295,7 @@ func TestAgentsModelStateFromModelConfig(t *testing.T) {
 	remote := decodeAgentsModelConfigForTest(t, `{"top_p":0.9,"max_output_tokens":9223372036854775807,"top_k":40}`)
 
 	var diags diag.Diagnostics
-	acl := agentsModelACLValue(codersdk.ChatModelACL{Groups: []codersdk.ChatGroup{{Group: codersdk.Group{ID: organizationID}}}})
+	acl := agentsACLValue(nil, []uuid.UUID{organizationID})
 	state := stateFromModelConfig(codersdk.ChatModel{
 		ID:                   modelConfigID,
 		OrganizationID:       organizationID,
@@ -332,71 +331,6 @@ func TestAgentsModelStateFromModelConfig(t *testing.T) {
 		`{"max_output_tokens":9223372036854775807,"top_k":40,"top_p":0.9}`,
 		state.ModelConfig.ValueString(),
 		"state stores model_config with sorted keys and exact number tokens to match jsonencode byte-for-byte")
-}
-
-func TestAgentsModelACLUpdate(t *testing.T) {
-	t.Parallel()
-
-	orgID := uuid.New()
-	groupID := uuid.New()
-	userA := uuid.New()
-	userB := uuid.New()
-	users := func(ids ...uuid.UUID) []codersdk.ChatUser {
-		out := make([]codersdk.ChatUser, 0, len(ids))
-		for _, id := range ids {
-			out = append(out, codersdk.ChatUser{MinimalUser: codersdk.MinimalUser{ID: id}, Role: codersdk.ChatRoleRead})
-		}
-		return out
-	}
-	groups := func(ids ...uuid.UUID) []codersdk.ChatGroup {
-		out := make([]codersdk.ChatGroup, 0, len(ids))
-		for _, id := range ids {
-			out = append(out, codersdk.ChatGroup{Group: codersdk.Group{ID: id}, Role: codersdk.ChatRoleRead})
-		}
-		return out
-	}
-
-	tests := []struct {
-		name    string
-		current codersdk.ChatModelACL
-		want    agentsModelACL
-		expect  codersdk.UpdateChatModelACLRequest
-	}{
-		{
-			name:    "ReplaceEveryoneWithGroup",
-			current: codersdk.ChatModelACL{Users: users(), Groups: groups(orgID)},
-			want:    agentsModelACL{Users: []UUID{}, Groups: []UUID{UUIDValue(groupID)}},
-			expect: codersdk.UpdateChatModelACLRequest{
-				GroupRoles: map[string]codersdk.ChatRole{
-					orgID.String():   codersdk.ChatRoleDeleted,
-					groupID.String(): codersdk.ChatRoleRead,
-				},
-			},
-		},
-		{
-			name:    "SwapUsers",
-			current: codersdk.ChatModelACL{Users: users(userA), Groups: groups()},
-			want:    agentsModelACL{Users: []UUID{UUIDValue(userB)}, Groups: []UUID{}},
-			expect: codersdk.UpdateChatModelACLRequest{
-				UserRoles: map[string]codersdk.ChatRole{
-					userA.String(): codersdk.ChatRoleDeleted,
-					userB.String(): codersdk.ChatRoleRead,
-				},
-			},
-		},
-		{
-			name:    "Unchanged",
-			current: codersdk.ChatModelACL{Users: users(userA), Groups: groups(groupID)},
-			want:    agentsModelACL{Users: []UUID{UUIDValue(userA)}, Groups: []UUID{UUIDValue(groupID)}},
-			expect:  codersdk.UpdateChatModelACLRequest{},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			require.Equal(t, tt.expect, agentsModelACLUpdate(tt.current, tt.want))
-		})
-	}
 }
 
 func TestAgentsModelConfigSemanticEquals(t *testing.T) {
@@ -1225,29 +1159,16 @@ resource "coderd_agents_model" "sonnet" {
   }`, member.ID, group.ID))
 
 	var modelID uuid.UUID
-	checkServerACL := func(wantUsers, wantGroups []uuid.UUID) resource.TestCheckFunc {
-		return func(*terraform.State) error {
-			acl, err := client.ChatModelACL(ctx, orgID, modelID)
-			if err != nil {
-				return err
-			}
-			got := agentsModelACLValue(acl)
-			want := types.ObjectValueMust(agentsModelACLAttrTypes, map[string]attr.Value{
-				"users":  uuidSetForTest(wantUsers),
-				"groups": uuidSetForTest(wantGroups),
-			})
-			if !got.Equal(want) {
-				return fmt.Errorf("server acl = %s, want %s", got, want)
-			}
-			return nil
+	checkManagedACL := checkAgentsACL("coderd_agents_model.sonnet", []uuid.UUID{member.ID}, []uuid.UUID{group.ID}, func() (users, groups []uuid.UUID, err error) {
+		acl, err := client.ChatModelACL(ctx, orgID, modelID)
+		for _, user := range acl.Users {
+			users = append(users, user.ID)
 		}
-	}
-	stateACL := func(users, groups uuid.UUID) []statecheck.StateCheck {
-		return []statecheck.StateCheck{
-			statecheck.ExpectKnownValue("coderd_agents_model.sonnet", tfjsonpath.New("acl").AtMapKey("users"), knownvalue.SetExact([]knownvalue.Check{knownvalue.StringExact(users.String())})),
-			statecheck.ExpectKnownValue("coderd_agents_model.sonnet", tfjsonpath.New("acl").AtMapKey("groups"), knownvalue.SetExact([]knownvalue.Check{knownvalue.StringExact(groups.String())})),
+		for _, group := range acl.Groups {
+			groups = append(groups, group.ID)
 		}
-	}
+		return users, groups, err
+	})
 
 	resource.Test(t, resource.TestCase{
 		IsUnitTest:               true,
@@ -1273,8 +1194,7 @@ resource "coderd_agents_model" "sonnet" {
 						plancheck.ExpectResourceAction("coderd_agents_model.sonnet", plancheck.ResourceActionUpdate),
 					},
 				},
-				ConfigStateChecks: stateACL(member.ID, group.ID),
-				Check:             checkServerACL([]uuid.UUID{member.ID}, []uuid.UUID{group.ID}),
+				Check: checkManagedACL,
 			},
 			{
 				PreConfig: func() {
@@ -1288,8 +1208,7 @@ resource "coderd_agents_model" "sonnet" {
 						plancheck.ExpectResourceAction("coderd_agents_model.sonnet", plancheck.ResourceActionUpdate),
 					},
 				},
-				ConfigStateChecks: stateACL(member.ID, group.ID),
-				Check:             checkServerACL([]uuid.UUID{member.ID}, []uuid.UUID{group.ID}),
+				Check: checkManagedACL,
 			},
 			{
 				ResourceName:      "coderd_agents_model.sonnet",
@@ -1306,19 +1225,10 @@ resource "coderd_agents_model" "sonnet" {
 						plancheck.ExpectEmptyPlan(),
 					},
 				},
-				ConfigStateChecks: stateACL(member.ID, group.ID),
-				Check:             checkServerACL([]uuid.UUID{member.ID}, []uuid.UUID{group.ID}),
+				Check: checkManagedACL,
 			},
 		},
 	})
-}
-
-func uuidSetForTest(ids []uuid.UUID) types.Set {
-	elems := make([]attr.Value, 0, len(ids))
-	for _, id := range ids {
-		elems = append(elems, UUIDValue(id))
-	}
-	return types.SetValueMust(UUIDType, elems)
 }
 
 func skipUnlessAgentsModelEndpoint(ctx context.Context, t *testing.T, client *codersdk.Client) {
