@@ -250,12 +250,9 @@ func (r *AgentsSkillResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 	organizationID := state.OrganizationID.ValueUUID()
-	acl := state.ACL
-	if !plan.ACL.Equal(state.ACL) {
-		acl = r.acl(organizationID, state.Name.ValueString()).sync(ctx, plan.ACL, &resp.Diagnostics)
-		if resp.Diagnostics.HasError() {
-			return
-		}
+	acl := r.acl(organizationID, state.Name.ValueString()).update(ctx, plan.ACL, state.ACL, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
 	}
 	if plan.Content.Equal(state.Content) && plan.Enabled.Equal(state.Enabled) && plan.ModelInvocable.Equal(state.ModelInvocable) {
 		state.ACL = acl

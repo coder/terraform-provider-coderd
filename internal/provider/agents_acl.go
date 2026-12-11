@@ -121,6 +121,16 @@ func (a agentsACL[Role]) sync(ctx context.Context, planned types.Object, diags *
 	return planned
 }
 
+// update is sync for a resource that has state. An omitted acl plans as the
+// prior value, which Terraform does not manage, so a plan equal to prior
+// sends no request.
+func (a agentsACL[Role]) update(ctx context.Context, planned, prior types.Object, diags *diag.Diagnostics) types.Object {
+	if planned.Equal(prior) {
+		return prior
+	}
+	return a.sync(ctx, planned, diags)
+}
+
 func (a agentsACL[Role]) members(ctx context.Context, diags *diag.Diagnostics) (users, groups []uuid.UUID, ok bool) {
 	users, groups, err := a.get(ctx)
 	if err == nil {
