@@ -134,20 +134,3 @@ resource "coderd_agents_default_model" "default" {
   organization_id = coderd_agents_model.claude_sonnet.organization_id
   model_id        = coderd_agents_model.claude_sonnet.id
 }
-
-resource "coderd_agents_skill" "deploy_checklist" {
-  name    = "deploy-checklist"
-  content = <<-EOT
-    ---
-    name: deploy-checklist
-    description: Checks to run before a production deploy.
-    ---
-
-    Check that CI is green on main before you deploy.
-  EOT
-
-  acl = {
-    users  = []
-    groups = [coderd_group.agents_users.id]
-  }
-}
