@@ -17,7 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAgentsACLSync(t *testing.T) {
+func TestAgentsACLUpdate(t *testing.T) {
 	t.Parallel()
 
 	type role string
@@ -32,7 +32,7 @@ func TestAgentsACLSync(t *testing.T) {
 		name             string
 		users, groups    []uuid.UUID // The list that Coder stores.
 		getErr, patchErr error
-		planned          types.Object
+		planned, prior   types.Object
 		wantPatches      []patch
 		want             types.Object
 		wantError        string
@@ -41,6 +41,13 @@ func TestAgentsACLSync(t *testing.T) {
 			name:    "OmittedKeepsStoredList",
 			groups:  ids(everyone),
 			planned: types.ObjectUnknown(agentsACLAttrTypes),
+			want:    agentsACLValue(nil, ids(everyone)),
+		},
+		{
+			name:    "PlanEqualToStateSendsNothing",
+			groups:  ids(everyone, group),
+			planned: agentsACLValue(nil, ids(everyone)),
+			prior:   agentsACLValue(nil, ids(everyone)),
 			want:    agentsACLValue(nil, ids(everyone)),
 		},
 		{
@@ -98,9 +105,9 @@ func TestAgentsACLSync(t *testing.T) {
 				},
 			}
 			var diags diag.Diagnostics
-			got := acl.sync(t.Context(), tt.planned, &diags)
+			got := acl.update(t.Context(), tt.planned, tt.prior, &diags)
 
-			require.True(t, tt.want.Equal(got), "sync returned %s, want %s", got, tt.want)
+			require.True(t, tt.want.Equal(got), "update returned %s, want %s", got, tt.want)
 			require.Equal(t, tt.wantPatches, patches)
 			if tt.wantError == "" {
 				require.False(t, diags.HasError(), diags.Errors())

@@ -32,7 +32,7 @@ resource "coderd_group" "release_managers" {
   name = "release-managers"
 }
 
-// Only release managers can use this skill.
+// Share this skill with one group instead of the whole organization.
 resource "coderd_agents_skill" "restricted" {
   name    = "release-notes"
   content = file("${path.module}/skills/release-notes/SKILL.md")
@@ -49,12 +49,12 @@ resource "coderd_agents_skill" "restricted" {
 
 ### Required
 
-- `content` (String) Raw `SKILL.md` content of at most 64 KiB: YAML frontmatter with a `name` and a `description` of at most 4 KiB, followed by the instructions in Markdown. Set `disable-model-invocation: true` in the frontmatter to stop agents from loading the skill on their own.
+- `content` (String) Raw `SKILL.md` content of at most 64 KiB: YAML frontmatter with a `name` and an optional `description` of at most 4 KiB, followed by the instructions in Markdown. Set `disable-model-invocation: true` in the frontmatter to stop agents from loading the skill on their own.
 - `name` (String) Skill name, as lowercase alphanumeric words separated by hyphens. It must match the `name` in the frontmatter of `content`.
 
 ### Optional
 
-- `acl` (Attributes) Users and groups that can use this skill. Owners, organization admins and auditors can use every skill. Coder gives the organization's `Everyone` group access to new skills. (see [below for nested schema](#nestedatt--acl))
+- `acl` (Attributes) Users and groups that can use this skill. Owners, organization admins and auditors can use every skill. Coder gives the organization's `Everyone` group access to new skills. Terraform removes the users and groups that `acl` does not list. Omit `acl` to leave the access list as it is. (see [below for nested schema](#nestedatt--acl))
 - `enabled` (Boolean) Whether the skill is turned on. Defaults to true.
 - `organization_id` (String) Organization ID that owns the skill. Defaults to the provider default organization ID.
 

@@ -409,12 +409,9 @@ func (r *AgentsModelResource) Update(ctx context.Context, req resource.UpdateReq
 	}
 	// Write the ACL first: it bumps updated_at, so the model response below
 	// carries the final value.
-	acl := state.ACL
-	if !plan.ACL.Equal(state.ACL) {
-		acl = r.acl(organizationID, state.ID.ValueUUID()).sync(ctx, plan.ACL, &resp.Diagnostics)
-		if resp.Diagnostics.HasError() {
-			return
-		}
+	acl := r.acl(organizationID, state.ID.ValueUUID()).update(ctx, plan.ACL, state.ACL, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
 	}
 	var modelConfig codersdk.ChatModel
 	var err error

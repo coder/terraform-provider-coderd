@@ -113,7 +113,7 @@ func (r *AgentsSkillResource) Schema(ctx context.Context, req resource.SchemaReq
 				},
 			},
 			"content": schema.StringAttribute{
-				MarkdownDescription: "Raw `SKILL.md` content of at most 64 KiB: YAML frontmatter with a `name` and a `description` of at most 4 KiB, followed by the instructions in Markdown. Set `disable-model-invocation: true` in the frontmatter to stop agents from loading the skill on their own.",
+				MarkdownDescription: "Raw `SKILL.md` content of at most 64 KiB: YAML frontmatter with a `name` and an optional `description` of at most 4 KiB, followed by the instructions in Markdown. Set `disable-model-invocation: true` in the frontmatter to stop agents from loading the skill on their own.",
 				Required:            true,
 			},
 			"enabled": schema.BoolAttribute{
@@ -250,12 +250,9 @@ func (r *AgentsSkillResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 	organizationID := state.OrganizationID.ValueUUID()
-	acl := state.ACL
-	if !plan.ACL.Equal(state.ACL) {
-		acl = r.acl(organizationID, state.Name.ValueString()).sync(ctx, plan.ACL, &resp.Diagnostics)
-		if resp.Diagnostics.HasError() {
-			return
-		}
+	acl := r.acl(organizationID, state.Name.ValueString()).update(ctx, plan.ACL, state.ACL, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
 	}
 	if plan.Content.Equal(state.Content) && plan.Enabled.Equal(state.Enabled) && plan.ModelInvocable.Equal(state.ModelInvocable) {
 		state.ACL = acl
@@ -318,8 +315,6 @@ func agentsSkillState(organizationID UUID, skill codersdk.Skill, acl types.Objec
 	}
 }
 
-// Coder returns 404 when the organization does not exist, when the token
-// cannot read it, and when the deployment has no organization skill API.
 func agentsSkillCreateDiag(organizationID uuid.UUID, err error) diag.Diagnostics {
 	var diags diag.Diagnostics
 	if isHTTPNotFound(err) {
