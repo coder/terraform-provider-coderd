@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/coder/coder/v2/codersdk"
@@ -42,6 +44,7 @@ resource "terraform_data" "content" {
 		contentExpr string
 		extra       string
 		apply       bool
+		planChecks  []plancheck.PlanCheck
 		wantError   string
 	}{
 		"name differs from frontmatter": {
@@ -62,6 +65,9 @@ resource "terraform_data" "name" {
 			nameExpr:    `"deploy"`,
 			contentExpr: "terraform_data.content.output",
 			extra:       unknownContent,
+			planChecks: []plancheck.PlanCheck{
+				plancheck.ExpectUnknownValue(agentsSkillResourceAddr, tfjsonpath.New("model_invocable")),
+			},
 		},
 		"name is checked while content is unknown": {
 			nameExpr:    `"Deploy_Skill"`,
@@ -104,7 +110,8 @@ resource "coderd_agents_skill" "test" {
   content = %s
 }
 `, srv.URL, tc.nameExpr, tc.contentExpr) + tc.extra,
-				PlanOnly: !tc.apply,
+				PlanOnly:         !tc.apply,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PostApplyPostRefresh: tc.planChecks},
 			}
 			if tc.wantError != "" {
 				step.ExpectError = regexp.MustCompile(tc.wantError)
@@ -159,38 +166,34 @@ func TestAccAgentsSkillResourceContentRules(t *testing.T) {
 	for label, tc := range map[string]struct {
 		name    string
 		content string
-		// The first Coder version that refuses the file, when organization
-		// skills are older than that. The SDK applies the rule to every
-		// server, so the plan fails for a file that an older server accepts.
-		since string
 	}{
-		"minimal":                               {"deploy", head + "Body.\n", ""},
-		"byte order mark and CRLF":              {"deploy", "\xef\xbb\xbf---\r\nname: deploy\r\n---\r\nBody.\r\n", ""},
-		"content of 64 KiB":                     {"deploy", head + strings.Repeat("a", 64*1024-len(head)), ""},
-		"name of 256 bytes":                     {longName, named(longName), ""},
-		"name ends in a line break":             {"deploy", named("|\n  deploy\nlicense: MIT"), ""},
-		"description of 4096 bytes":             {"deploy", described(strings.Repeat("a", 4096)), ""},
-		"description ends in a line break":      {"deploy", described("|\n  " + strings.Repeat("a", 4096) + "\nlicense: MIT"), ""},
-		"instructions between comments":         {"deploy", head + "<!-- a -->\nBody.\n<!-- b -->\n", ""},
-		"no frontmatter":                        {"deploy", "Body.\n", ""},
-		"unclosed frontmatter":                  {"deploy", "---\nname: deploy\nBody.\n", ""},
-		"frontmatter is not YAML":               {"deploy", named("[deploy"), ""},
-		"no name":                               {"deploy", "---\ndescription: Deploys.\n---\nBody.\n", ""},
-		"name is a number":                      {"123", named("123"), ""},
-		"name is not kebab case":                {"Deploy_Skill", named("Deploy_Skill"), ""},
-		"name of 257 bytes":                     {longName + "a", named(longName + "a"), ""},
-		"multibyte content over 64 KiB":         {"deploy", head + strings.Repeat("語", 64*1024/3), ""},
-		"multibyte description over 4096 bytes": {"deploy", described(strings.Repeat("語", 4096/3+1)), ""},
-		"description is a number":               {"deploy", described("123"), ""},
-		"description has no value":              {"deploy", described(""), ""},
-		"only whitespace after the frontmatter": {"deploy", head + " \n", ""},
-		"only a comment after the frontmatter":  {"deploy", head + "<!-- todo -->\n", ""},
-		"frontmatter is a flow mapping":         {"deploy", "---\n{name: deploy}\n---\nBody.\n", ""},
-		"invocation key is the string yes":      {"deploy", keyed(" yes"), ""},
-		"invocation key has no value":           {"deploy", keyed(""), "v2.40.0"},
-		"invocation key is a list":              {"deploy", keyed(" [true]"), "v2.40.0"},
-		"invocation key is a map":               {"deploy", keyed(" {a: true}"), "v2.40.0"},
-		"invocation key is anchored":            {"deploy", keyed(" &a true"), "v2.40.0"},
+		"minimal":                               {"deploy", head + "Body.\n"},
+		"byte order mark and CRLF":              {"deploy", "\xef\xbb\xbf---\r\nname: deploy\r\n---\r\nBody.\r\n"},
+		"content of 64 KiB":                     {"deploy", head + strings.Repeat("a", 64*1024-len(head))},
+		"name of 256 bytes":                     {longName, named(longName)},
+		"name ends in a line break":             {"deploy", named("|\n  deploy\nlicense: MIT")},
+		"description of 4096 bytes":             {"deploy", described(strings.Repeat("a", 4096))},
+		"description ends in a line break":      {"deploy", described("|\n  " + strings.Repeat("a", 4096) + "\nlicense: MIT")},
+		"instructions between comments":         {"deploy", head + "<!-- a -->\nBody.\n<!-- b -->\n"},
+		"no frontmatter":                        {"deploy", "Body.\n"},
+		"unclosed frontmatter":                  {"deploy", "---\nname: deploy\nBody.\n"},
+		"frontmatter is not YAML":               {"deploy", named("[deploy")},
+		"no name":                               {"deploy", "---\ndescription: Deploys.\n---\nBody.\n"},
+		"name is a number":                      {"123", named("123")},
+		"name is not kebab case":                {"Deploy_Skill", named("Deploy_Skill")},
+		"name of 257 bytes":                     {longName + "a", named(longName + "a")},
+		"multibyte content over 64 KiB":         {"deploy", head + strings.Repeat("語", 64*1024/3)},
+		"multibyte description over 4096 bytes": {"deploy", described(strings.Repeat("語", 4096/3+1))},
+		"description is a number":               {"deploy", described("123")},
+		"description has no value":              {"deploy", described("")},
+		"only whitespace after the frontmatter": {"deploy", head + " \n"},
+		"only a comment after the frontmatter":  {"deploy", head + "<!-- todo -->\n"},
+		"frontmatter is a flow mapping":         {"deploy", "---\n{name: deploy}\n---\nBody.\n"},
+		"invocation key is the string yes":      {"deploy", keyed(" yes")},
+		"invocation key has no value":           {"deploy", keyed("")},
+		"invocation key is a list":              {"deploy", keyed(" [true]")},
+		"invocation key is a map":               {"deploy", keyed(" {a: true}")},
+		"invocation key is anchored":            {"deploy", keyed(" &a true")},
 	} {
 		t.Run(label, func(t *testing.T) {
 			step := resource.TestStep{
@@ -200,8 +203,10 @@ func TestAccAgentsSkillResourceContentRules(t *testing.T) {
 			skill, err := exp.CreateOrganizationSkill(ctx, org.ID, codersdk.CreateSkillRequest{Content: tc.content})
 			if err == nil {
 				require.NoError(t, exp.DeleteOrganizationSkill(ctx, org.ID, skill.Name), "delete the skill")
-				if tc.since != "" && semver.Compare(version, tc.since) < 0 {
-					t.Skipf("Coder %s accepts this file; the rule is new in %s", version, tc.since)
+				// The SDK applies this rule to every server, so the plan
+				// fails for a file that an older server accepts.
+				if _, err := codersdk.ParseSkillContent(tc.content); errors.Is(err, codersdk.ErrSkillInvocationKeyInvalid) && semver.Compare(version, "v2.40.0") < 0 {
+					t.Skipf("Coder %s accepts this file; the invocation key rule is new in v2.40.0", version)
 				}
 				step.ExpectNonEmptyPlan = true
 			} else {
@@ -251,25 +256,27 @@ func TestAccAgentsSkillResourceUnsupportedVersion(t *testing.T) {
 
 // TestAccAgentsSkillResourceCreateFollowUpFails covers a request that fails
 // after Coder has stored the new skill. The skill must stay in state, tainted,
-// so that the next apply replaces it.
+// so that the next apply replaces it. Until then the skill exists, so a
+// failure to turn it off must not also leave it shared with everyone.
 func TestAccAgentsSkillResourceCreateFollowUpFails(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("TF_ACC") == "" {
 		t.Skip("Acceptance tests are disabled.")
 	}
 
+	const acl = "acl = {\n    users  = [\"11111111-1111-1111-1111-111111111111\"]\n    groups = []\n  }"
 	for name, tc := range map[string]struct {
 		extra     string
 		fail      string
 		wantError string
 	}{
 		"ACLUpdate": {
-			extra:     "acl = {\n    users  = [\"11111111-1111-1111-1111-111111111111\"]\n    groups = []\n  }",
+			extra:     acl,
 			fail:      "PATCH /deploy/acl",
 			wantError: "Unable to update skill access",
 		},
 		"TurnOff": {
-			extra:     "enabled = false",
+			extra:     "enabled = false\n  " + acl,
 			fail:      "PATCH /deploy",
 			wantError: "unable to turn it off",
 		},
@@ -284,6 +291,8 @@ func TestAccAgentsSkillResourceCreateFollowUpFails(t *testing.T) {
 			}
 			mock := newMockServer(nil)
 			defer mock.Close()
+			var mu sync.Mutex
+			var requests []string
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, route, ok := strings.Cut(r.URL.Path, "/skills")
 				if !ok {
@@ -291,6 +300,9 @@ func TestAccAgentsSkillResourceCreateFollowUpFails(t *testing.T) {
 					return
 				}
 				request := r.Method + " " + route
+				mu.Lock()
+				requests = append(requests, request)
+				mu.Unlock()
 				status, body := http.StatusOK, any(skill)
 				switch {
 				case request == tc.fail:
@@ -331,6 +343,9 @@ func TestAccAgentsSkillResourceCreateFollowUpFails(t *testing.T) {
 					},
 				},
 			})
+			mu.Lock()
+			defer mu.Unlock()
+			require.Contains(t, requests, "PATCH /deploy/acl")
 		})
 	}
 }
@@ -425,6 +440,10 @@ func TestAccAgentsSkillResource(t *testing.T) {
 						plancheck.ExpectResourceAction(agentsSkillResourceAddr, plancheck.ResourceActionUpdate),
 						plancheck.ExpectKnownValue(agentsSkillResourceAddr, tfjsonpath.New("organization_id"), knownvalue.StringExact(org.ID.String())),
 						plancheck.ExpectKnownValue(agentsSkillResourceAddr, tfjsonpath.New("model_invocable"), knownvalue.Bool(true)),
+						plancheck.ExpectKnownValue(agentsSkillResourceAddr, tfjsonpath.New("acl"), knownvalue.ObjectExact(map[string]knownvalue.Check{
+							"users":  knownvalue.SetExact([]knownvalue.Check{knownvalue.StringExact(member.ID.String())}),
+							"groups": knownvalue.SetExact([]knownvalue.Check{}),
+						})),
 					},
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
