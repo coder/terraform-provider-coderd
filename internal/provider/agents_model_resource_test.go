@@ -20,7 +20,6 @@ import (
 	"github.com/coder/coder/v2/codersdk"
 	"github.com/coder/terraform-provider-coderd/integration"
 	"github.com/google/uuid"
-	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -1160,36 +1159,16 @@ resource "coderd_agents_model" "sonnet" {
   }`, member.ID, group.ID))
 
 	var modelID uuid.UUID
-	checkServerACL := func(wantUsers, wantGroups []uuid.UUID) resource.TestCheckFunc {
-		return func(*terraform.State) error {
-			acl, err := client.ChatModelACL(ctx, orgID, modelID)
-			if err != nil {
-				return err
-			}
-			var users, groups []uuid.UUID
-			for _, user := range acl.Users {
-				users = append(users, user.ID)
-			}
-			for _, group := range acl.Groups {
-				groups = append(groups, group.ID)
-			}
-			got := agentsACLValue(users, groups)
-			want := types.ObjectValueMust(agentsACLAttrTypes, map[string]attr.Value{
-				"users":  uuidSetForTest(wantUsers),
-				"groups": uuidSetForTest(wantGroups),
-			})
-			if !got.Equal(want) {
-				return fmt.Errorf("server acl = %s, want %s", got, want)
-			}
-			return nil
+	checkManagedACL := checkAgentsACL("coderd_agents_model.sonnet", []uuid.UUID{member.ID}, []uuid.UUID{group.ID}, func() (users, groups []uuid.UUID, err error) {
+		acl, err := client.ChatModelACL(ctx, orgID, modelID)
+		for _, user := range acl.Users {
+			users = append(users, user.ID)
 		}
-	}
-	stateACL := func(users, groups uuid.UUID) []statecheck.StateCheck {
-		return []statecheck.StateCheck{
-			statecheck.ExpectKnownValue("coderd_agents_model.sonnet", tfjsonpath.New("acl").AtMapKey("users"), knownvalue.SetExact([]knownvalue.Check{knownvalue.StringExact(users.String())})),
-			statecheck.ExpectKnownValue("coderd_agents_model.sonnet", tfjsonpath.New("acl").AtMapKey("groups"), knownvalue.SetExact([]knownvalue.Check{knownvalue.StringExact(groups.String())})),
+		for _, group := range acl.Groups {
+			groups = append(groups, group.ID)
 		}
-	}
+		return users, groups, err
+	})
 
 	resource.Test(t, resource.TestCase{
 		IsUnitTest:               true,
@@ -1215,8 +1194,7 @@ resource "coderd_agents_model" "sonnet" {
 						plancheck.ExpectResourceAction("coderd_agents_model.sonnet", plancheck.ResourceActionUpdate),
 					},
 				},
-				ConfigStateChecks: stateACL(member.ID, group.ID),
-				Check:             checkServerACL([]uuid.UUID{member.ID}, []uuid.UUID{group.ID}),
+				Check: checkManagedACL,
 			},
 			{
 				PreConfig: func() {
@@ -1230,8 +1208,7 @@ resource "coderd_agents_model" "sonnet" {
 						plancheck.ExpectResourceAction("coderd_agents_model.sonnet", plancheck.ResourceActionUpdate),
 					},
 				},
-				ConfigStateChecks: stateACL(member.ID, group.ID),
-				Check:             checkServerACL([]uuid.UUID{member.ID}, []uuid.UUID{group.ID}),
+				Check: checkManagedACL,
 			},
 			{
 				ResourceName:      "coderd_agents_model.sonnet",
@@ -1248,19 +1225,10 @@ resource "coderd_agents_model" "sonnet" {
 						plancheck.ExpectEmptyPlan(),
 					},
 				},
-				ConfigStateChecks: stateACL(member.ID, group.ID),
-				Check:             checkServerACL([]uuid.UUID{member.ID}, []uuid.UUID{group.ID}),
+				Check: checkManagedACL,
 			},
 		},
 	})
-}
-
-func uuidSetForTest(ids []uuid.UUID) types.Set {
-	elems := make([]attr.Value, 0, len(ids))
-	for _, id := range ids {
-		elems = append(elems, UUIDValue(id))
-	}
-	return types.SetValueMust(UUIDType, elems)
 }
 
 func skipUnlessAgentsModelEndpoint(ctx context.Context, t *testing.T, client *codersdk.Client) {
