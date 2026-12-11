@@ -126,8 +126,7 @@ func (r *AgentsSkillResource) Schema(ctx context.Context, req resource.SchemaReq
 				MarkdownDescription: "Whether agents can load the skill on their own. Set by `disable-model-invocation` in the frontmatter of `content`.",
 				Computed:            true,
 			},
-			"acl": agentsACLAttribute("skill", "Users and groups that can use this skill. Owners, organization admins and auditors can use every skill. "+
-				"Coder gives the organization's `Everyone` group access to new skills."),
+			"acl": agentsACLAttribute("skill", "Owners, organization admins and auditors"),
 		},
 	}
 }
