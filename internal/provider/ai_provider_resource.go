@@ -440,16 +440,14 @@ func (r *AIProviderResource) ValidateConfig(ctx context.Context, req resource.Va
 		return
 	}
 
-	if claudePlatformAWS != nil {
-		if providerType != codersdk.AIProviderTypeAnthropic {
-			resp.Diagnostics.AddAttributeError(path.Root("settings").AtName("claude_platform_aws"), "Invalid Attribute Combination", "`settings.claude_platform_aws` is only valid when `type` is `anthropic`.")
+	if validations := data.sdkSettings(data, false, &resp.Diagnostics).ValidateForType(providerType); len(validations) > 0 {
+		for _, validation := range validations {
+			resp.Diagnostics.AddAttributeError(path.Root("settings"), "Invalid Attribute Combination", validation.Detail)
 		}
-		// ConflictsWith reports the combination with bedrock.
 		return
 	}
-
-	if providerType != codersdk.AIProviderTypeBedrock {
-		resp.Diagnostics.AddAttributeError(path.Root("settings").AtName("bedrock"), "Invalid Attribute Combination", "`settings.bedrock` is only valid when `type` is `bedrock`.")
+	if claudePlatformAWS != nil {
+		// ConflictsWith reports the combination with bedrock.
 		return
 	}
 	if !baseURLKnown || bedrock.Region.IsUnknown() || bedrock.RoleARN.IsUnknown() || bedrock.AccessKeyWO.IsUnknown() || bedrock.AccessKeySecretWO.IsUnknown() || bedrock.Protocol.IsUnknown() {

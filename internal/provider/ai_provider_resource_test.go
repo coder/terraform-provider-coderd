@@ -344,7 +344,7 @@ func TestAIProviderResourceSchemaValidation(t *testing.T) {
   }
 }
 `,
-			wantError: "only valid when `type` is `bedrock`",
+			wantError: "only valid for type=bedrock",
 		},
 		"invalid base url": {
 			body: `resource "coderd_ai_provider" "test" {
@@ -493,7 +493,7 @@ func TestAIProviderResourceSchemaValidation(t *testing.T) {
 `,
 		},
 		"claude platform settings require anthropic": {
-			wantError: "only valid when `type` is `anthropic`",
+			wantError: "only valid for type=anthropic",
 			body: `resource "coderd_ai_provider" "test" {
   type     = "openai"
   name     = "claude-platform"
