@@ -286,7 +286,7 @@ func TestAIProviderResourceSchemaValidation(t *testing.T) {
   }
 }
 `,
-			wantError: `Missing Bedrock Settings`,
+			wantError: `type=bedrock requires bedrock settings`,
 		},
 		"bedrock access key requires secret": {
 			body: `resource "coderd_ai_provider" "test" {
@@ -329,7 +329,7 @@ func TestAIProviderResourceSchemaValidation(t *testing.T) {
   api_key_wo_version = 1
 }
 `,
-			wantError: "must not be configured when `type` is `copilot`",
+			wantError: `(?s)api_key_wo\s+=.*type=copilot does not accept api_keys`,
 		},
 		"settings.bedrock rejected for anthropic": {
 			body: `resource "coderd_ai_provider" "test" {
@@ -353,7 +353,7 @@ func TestAIProviderResourceSchemaValidation(t *testing.T) {
   base_url = "not-a-url"
 }
 `,
-			wantError: `Invalid Base URL`,
+			wantError: `base_url must be an absolute URL`,
 		},
 		"empty settings rejected for non-bedrock": {
 			body: `resource "coderd_ai_provider" "test" {
@@ -425,7 +425,7 @@ func TestAIProviderResourceSchemaValidation(t *testing.T) {
   }
 }
 `,
-			wantError: `Missing Bedrock Region`,
+			wantError: `region is required for the mantle protocol`,
 		},
 		"claude platform requires region": {
 			body: `resource "coderd_ai_provider" "test" {
@@ -558,7 +558,10 @@ resource "coderd_ai_provider" "test" {
   base_url = var.base_url
 
   settings = {
-    bedrock = {}
+    bedrock = {
+      model            = "anthropic.claude-3-5-sonnet-20241022-v2:0"
+      small_fast_model = "anthropic.claude-3-5-haiku-20241022-v1:0"
+    }
   }
 }
 `,
@@ -585,6 +588,8 @@ resource "coderd_ai_provider" "test" {
       access_key_wo          = var.access_key
       access_key_secret_wo   = var.secret
       credentials_wo_version = 1
+      model                  = "anthropic.claude-3-5-sonnet-20241022-v2:0"
+      small_fast_model       = "anthropic.claude-3-5-haiku-20241022-v1:0"
     }
   }
 }
@@ -606,7 +611,9 @@ resource "coderd_ai_provider" "test" {
 
   settings = {
     bedrock = {
-      region = var.region
+      region           = var.region
+      model            = "anthropic.claude-3-5-sonnet-20241022-v2:0"
+      small_fast_model = "anthropic.claude-3-5-haiku-20241022-v1:0"
     }
   }
 }
@@ -615,11 +622,51 @@ resource "coderd_ai_provider" "test" {
 				"region": config.StringVariable("us-east-1"),
 			},
 		},
+		"name": {
+			body: `variable "name" {
+  type = string
+}
+
+resource "coderd_ai_provider" "test" {
+  type     = "openai"
+  name     = var.name
+  base_url = "https://api.openai.com/v1"
+}
+`,
+			variables: config.Variables{
+				"name": config.StringVariable("openai-test"),
+			},
+		},
+		"type": {
+			body: `variable "type" {
+  type = string
+}
+
+resource "coderd_ai_provider" "test" {
+  type     = var.type
+  name     = "bedrock-test"
+  base_url = "https://example.com"
+
+  settings = {
+    bedrock = {
+      region           = "us-east-1"
+      model            = "anthropic.claude-3-5-sonnet-20241022-v2:0"
+      small_fast_model = "anthropic.claude-3-5-haiku-20241022-v1:0"
+    }
+  }
+}
+`,
+			variables: config.Variables{
+				"type": config.StringVariable("bedrock"),
+			},
+		},
 		"settings object": {
 			body: `variable "settings" {
   type = object({
     bedrock = object({
-      region = optional(string)
+      region           = optional(string)
+      model            = optional(string)
+      small_fast_model = optional(string)
     })
   })
 }
@@ -635,7 +682,9 @@ resource "coderd_ai_provider" "test" {
 			variables: config.Variables{
 				"settings": config.ObjectVariable(map[string]config.Variable{
 					"bedrock": config.ObjectVariable(map[string]config.Variable{
-						"region": config.StringVariable("us-east-1"),
+						"region":           config.StringVariable("us-east-1"),
+						"model":            config.StringVariable("anthropic.claude-3-5-sonnet-20241022-v2:0"),
+						"small_fast_model": config.StringVariable("anthropic.claude-3-5-haiku-20241022-v1:0"),
 					}),
 				}),
 			},
@@ -643,7 +692,9 @@ resource "coderd_ai_provider" "test" {
 		"bedrock object": {
 			body: `variable "bedrock" {
   type = object({
-    region = optional(string)
+    region           = optional(string)
+    model            = optional(string)
+    small_fast_model = optional(string)
   })
 }
 
@@ -659,7 +710,9 @@ resource "coderd_ai_provider" "test" {
 `,
 			variables: config.Variables{
 				"bedrock": config.ObjectVariable(map[string]config.Variable{
-					"region": config.StringVariable("us-east-1"),
+					"region":           config.StringVariable("us-east-1"),
+					"model":            config.StringVariable("anthropic.claude-3-5-sonnet-20241022-v2:0"),
+					"small_fast_model": config.StringVariable("anthropic.claude-3-5-haiku-20241022-v1:0"),
 				}),
 			},
 		},
@@ -925,20 +978,14 @@ func TestAIProviderModifyPlanAPIKey(t *testing.T) {
 
 	ctx := t.Context()
 	r := &AIProviderResource{}
-	schemaResp := &fwresource.SchemaResponse{}
-	r.Schema(ctx, fwresource.SchemaRequest{}, schemaResp)
-	require.Empty(t, schemaResp.Diagnostics)
-	s := schemaResp.Schema
-
-	raw := func(t *testing.T, m *AIProviderResourceModel) tftypes.Value {
-		state := tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}
-		if m != nil {
-			require.Empty(t, state.Set(ctx, m))
-		}
-		return state.Raw
-	}
 	model := func(version types.Int64, key types.String) *AIProviderResourceModel {
-		return &AIProviderResourceModel{APIKeyWOVersion: version, APIKeyWO: key}
+		return &AIProviderResourceModel{
+			Type:            types.StringValue("openai"),
+			Name:            types.StringValue("openai"),
+			BaseURL:         types.StringValue("https://api.openai.com/v1"),
+			APIKeyWOVersion: version,
+			APIKeyWO:        key,
+		}
 	}
 	prior := model(types.Int64Value(1), types.StringNull())
 
@@ -960,13 +1007,9 @@ func TestAIProviderModifyPlanAPIKey(t *testing.T) {
 			// Write-only values are null in the plan; ModifyPlan must read them from config.
 			planned := *tc.config
 			planned.APIKeyWO = types.StringNull()
-			plan := tfsdk.Plan{Schema: s, Raw: raw(t, &planned)}
-			resp := &fwresource.ModifyPlanResponse{Plan: plan}
-			r.ModifyPlan(ctx, fwresource.ModifyPlanRequest{
-				Config: tfsdk.Config{Schema: s, Raw: raw(t, tc.config)},
-				Plan:   plan,
-				State:  tfsdk.State{Schema: s, Raw: raw(t, tc.state)},
-			}, resp)
+			req := aiProviderModifyPlanRequest(t, tc.config, &planned, tc.state)
+			resp := &fwresource.ModifyPlanResponse{Plan: req.Plan}
+			r.ModifyPlan(ctx, req, resp)
 
 			var errs, warnings []string
 			for _, d := range resp.Diagnostics.Errors() {
@@ -977,6 +1020,83 @@ func TestAIProviderModifyPlanAPIKey(t *testing.T) {
 			}
 			require.Equal(t, tc.wantErrors, errs)
 			require.Equal(t, append([]string{"Experimental Resource"}, tc.wantWarnings...), warnings)
+		})
+	}
+}
+
+// aiProviderModifyPlanRequest builds a ModifyPlan request from models. A nil
+// state is a create.
+func aiProviderModifyPlanRequest(t *testing.T, config, plan, state *AIProviderResourceModel) fwresource.ModifyPlanRequest {
+	t.Helper()
+
+	ctx := t.Context()
+	schemaResp := &fwresource.SchemaResponse{}
+	(&AIProviderResource{}).Schema(ctx, fwresource.SchemaRequest{}, schemaResp)
+	require.Empty(t, schemaResp.Diagnostics)
+	s := schemaResp.Schema
+	raw := func(m *AIProviderResourceModel) tftypes.Value {
+		state := tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}
+		if m != nil {
+			require.Empty(t, state.Set(ctx, m))
+		}
+		return state.Raw
+	}
+	return fwresource.ModifyPlanRequest{
+		Config: tfsdk.Config{Schema: s, Raw: raw(config)},
+		Plan:   tfsdk.Plan{Schema: s, Raw: raw(plan)},
+		State:  tfsdk.State{Schema: s, Raw: raw(state)},
+	}
+}
+
+func TestAIProviderBedrockModelsLeftOut(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	r := &AIProviderResource{}
+	bedrock := func(protocol, model types.String) *AIProviderResourceModel {
+		return &AIProviderResourceModel{
+			Type:    types.StringValue("bedrock"),
+			Name:    types.StringValue("bedrock"),
+			BaseURL: types.StringValue("https://bedrock-runtime.us-east-1.amazonaws.com"),
+			Settings: &AIProviderSettingsModel{Bedrock: &AIProviderBedrockSettingsModel{
+				Region:         types.StringValue("us-east-1"),
+				Protocol:       protocol,
+				Model:          model,
+				SmallFastModel: model,
+			}},
+		}
+	}
+	leftOut := bedrock(types.StringNull(), types.StringNull())
+
+	for _, tc := range []struct {
+		name       string
+		state      *AIProviderResourceModel
+		config     *AIProviderResourceModel
+		wantErrors []string
+	}{
+		{name: "create", config: leftOut, wantErrors: []string{
+			"model is required for the invoke-model protocol",
+			"small_fast_model is required for the invoke-model protocol",
+		}},
+		{name: "create on mantle", config: bedrock(types.StringValue("mantle"), types.StringNull())},
+		{name: "existing provider", state: bedrock(types.StringNull(), types.StringValue("stored-model")), config: leftOut},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := aiProviderModifyPlanRequest(t, tc.config, tc.config, tc.state)
+
+			// Validation cannot tell a create from an existing provider, so
+			// only the plan may report the models.
+			validated := &fwresource.ValidateConfigResponse{}
+			r.ValidateConfig(ctx, fwresource.ValidateConfigRequest{Config: req.Config}, validated)
+			require.Empty(t, validated.Diagnostics.Errors())
+
+			resp := &fwresource.ModifyPlanResponse{Plan: req.Plan}
+			r.ModifyPlan(ctx, req, resp)
+			var errs []string
+			for _, d := range resp.Diagnostics.Errors() {
+				errs = append(errs, d.Detail())
+			}
+			require.Equal(t, tc.wantErrors, errs)
 		})
 	}
 }

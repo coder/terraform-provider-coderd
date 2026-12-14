@@ -21,6 +21,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
@@ -97,6 +98,11 @@ func (r *AIProviderResource) ModifyPlan(ctx context.Context, req resource.Modify
 		"coderd_ai_provider is experimental. Changes are expected, and it is not recommended for production use.",
 	)
 	if req.State.Raw.IsNull() {
+		// Nothing is stored yet, so a Bedrock model the configuration leaves
+		// out is missing.
+		if config, settingsKnown, ok := readAIProviderConfig(ctx, req.Config, &resp.Diagnostics); ok {
+			config.addSDKValidationErrors(settingsKnown, false, &resp.Diagnostics)
+		}
 		return
 	}
 
@@ -377,43 +383,14 @@ func (r *AIProviderResource) Configure(ctx context.Context, req resource.Configu
 }
 
 func (r *AIProviderResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	// The pointer-based model can't decode an unknown settings variant object
-	// (e.g. settings = { claude_platform_aws = var.x }), so defer validation
-	// until those are known.
-	var settings types.Object
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("settings"), &settings)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if settings.IsUnknown() {
-		return
-	}
-	for _, value := range settings.Attributes() {
-		if value.IsUnknown() {
-			return
-		}
-	}
-
-	var data AIProviderResourceModel
-	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)
-	if resp.Diagnostics.HasError() {
+	data, settingsKnown, ok := readAIProviderConfig(ctx, req.Config, &resp.Diagnostics)
+	if !ok {
 		return
 	}
 
-	baseURL := ""
-	baseURLKnown := !data.BaseURL.IsUnknown()
-	if baseURLKnown {
-		baseURL = data.BaseURL.ValueString()
-		validateAIProviderBaseURL(resp.Diagnostics.AddAttributeError, path.Root("base_url"), baseURL)
-	}
-
-	if data.Type.IsUnknown() {
-		return
-	}
 	providerType := codersdk.AIProviderType(data.Type.ValueString())
-
 	isOpenAILike := providerType == codersdk.AIProviderTypeOpenAI || providerType == codersdk.AIProviderTypeOpenAICompat
-	if parsed, err := url.Parse(strings.TrimSpace(baseURL)); baseURLKnown && isOpenAILike && err == nil && strings.Trim(parsed.Path, "/") == "" {
+	if parsed, err := url.Parse(strings.TrimSpace(data.BaseURL.ValueString())); !data.BaseURL.IsUnknown() && isOpenAILike && err == nil && strings.Trim(parsed.Path, "/") == "" {
 		resp.Diagnostics.AddAttributeWarning(
 			path.Root("base_url"),
 			"Base URL May Be Missing API Version",
@@ -423,54 +400,73 @@ func (r *AIProviderResource) ValidateConfig(ctx context.Context, req resource.Va
 		)
 	}
 
-	if !data.APIKeyWO.IsNull() && !data.APIKeyWO.IsUnknown() && (providerType == codersdk.AIProviderTypeBedrock || providerType == codersdk.AIProviderTypeCopilot) {
-		resp.Diagnostics.AddAttributeError(path.Root("api_key_wo"), "Invalid Attribute Combination", fmt.Sprintf("`api_key_wo` must not be configured when `type` is `%s`.", providerType))
+	if data.Settings != nil && data.bedrock() == nil && data.claudePlatformAWS() == nil {
+		// An empty settings = {} produces a null-vs-empty diff; reject it.
+		resp.Diagnostics.AddAttributeError(path.Root("settings"), "Invalid Settings", "`settings` must include a `bedrock` or `claude_platform_aws` block, or be omitted.")
 	}
 
-	bedrock := data.bedrock()
-	claudePlatformAWS := data.claudePlatformAWS()
-	if bedrock == nil && claudePlatformAWS == nil {
-		switch {
-		case providerType == codersdk.AIProviderTypeBedrock:
-			resp.Diagnostics.AddAttributeError(path.Root("settings"), "Missing Bedrock Settings", "`type = \"bedrock\"` requires `settings.bedrock` with at least `region` or write-only AWS credentials.")
-		case data.Settings != nil:
-			// An empty settings = {} produces a null-vs-empty diff; reject it.
-			resp.Diagnostics.AddAttributeError(path.Root("settings"), "Invalid Settings", "`settings` must include a `bedrock` or `claude_platform_aws` block, or be omitted.")
-		}
-		return
-	}
+	// This may be an existing provider, which keeps the Bedrock models it has.
+	data.addSDKValidationErrors(settingsKnown, true, &resp.Diagnostics)
+}
 
-	if validations := data.sdkSettings(data, false, &resp.Diagnostics).ValidateForType(providerType); len(validations) > 0 {
-		for _, validation := range validations {
-			resp.Diagnostics.AddAttributeError(path.Root("settings"), "Invalid Attribute Combination", validation.Detail)
+// readAIProviderConfig decodes the configuration. ok is false while it cannot
+// be decoded: the pointer-based model can't hold an unknown settings variant
+// object (e.g. settings = { claude_platform_aws = var.x }). settingsKnown is
+// false while any value inside settings is unknown.
+func readAIProviderConfig(ctx context.Context, config tfsdk.Config, diags *diag.Diagnostics) (data AIProviderResourceModel, settingsKnown, ok bool) {
+	var settings types.Object
+	diags.Append(config.GetAttribute(ctx, path.Root("settings"), &settings)...)
+	if diags.HasError() || settings.IsUnknown() {
+		return data, false, false
+	}
+	settingsKnown = true
+	for _, variant := range settings.Attributes() {
+		if variant.IsUnknown() {
+			return data, false, false
 		}
-		return
+		if object, ok := variant.(types.Object); ok {
+			for _, value := range object.Attributes() {
+				settingsKnown = settingsKnown && !value.IsUnknown()
+			}
+		}
 	}
-	if claudePlatformAWS != nil {
-		// ConflictsWith reports the combination with bedrock.
-		return
+	diags.Append(config.Get(ctx, &data)...)
+	return data, settingsKnown, !diags.HasError()
+}
+
+// addSDKValidationErrors reports what codersdk's Validate says about the
+// configuration, on the attribute each error belongs to.
+//
+// The Bedrock models are Computed, so an existing provider keeps the stored
+// value when the configuration leaves one out. With storedModels, a model the
+// configuration leaves out is therefore not an error.
+func (m AIProviderResourceModel) addSDKValidationErrors(settingsKnown, storedModels bool, diags *diag.Diagnostics) {
+	// Skip type and name, which their schema validators report, and any rule
+	// that reads a value Terraform does not know yet; Terraform validates
+	// again once the value is known. Settings rules also read type, and the
+	// Bedrock region can come from base_url.
+	skip := map[string]bool{
+		"type":     true,
+		"name":     true,
+		"base_url": m.BaseURL.IsUnknown(),
+		"settings": !settingsKnown || m.Type.IsUnknown() || m.BaseURL.IsUnknown(),
 	}
-	if !baseURLKnown || bedrock.Region.IsUnknown() || bedrock.RoleARN.IsUnknown() || bedrock.AccessKeyWO.IsUnknown() || bedrock.AccessKeySecretWO.IsUnknown() || bedrock.Protocol.IsUnknown() {
-		return
-	}
-	sdkSettings := codersdk.AIProviderBedrockSettings{
-		Region:          bedrockRegion(baseURL, bedrock.Region, bedrock.Region),
-		Model:           bedrock.Model.ValueString(),
-		SmallFastModel:  bedrock.SmallFastModel.ValueString(),
-		RoleARN:         bedrock.RoleARN.ValueString(),
-		AccessKey:       stringPtrOrNil(bedrock.AccessKeyWO),
-		AccessKeySecret: stringPtrOrNil(bedrock.AccessKeySecretWO),
-		Protocol:        bedrockProtocol(bedrock.Protocol),
-	}
-	if !sdkSettings.IsConfigured() {
-		resp.Diagnostics.AddAttributeError(path.Root("settings").AtName("bedrock"), "Missing Bedrock Settings", "`type = \"bedrock\"` requires Bedrock settings sufficient for the Coder API: set `region` or write-only AWS credentials.")
-	}
-	if sdkSettings.Protocol == codersdk.AIProviderBedrockProtocolMantle && sdkSettings.Region == "" {
-		resp.Diagnostics.AddAttributeError(
-			path.Root("settings").AtName("bedrock").AtName("region"),
-			"Missing Bedrock Region",
-			"`protocol = \"mantle\"` signs requests with AWS SigV4, which requires `region`. The Mantle base URL is not a canonical Bedrock runtime URL, so the region is not derived from `base_url`; set `region` explicitly.",
-		)
+	bedrock := m.bedrock()
+	for _, validation := range m.createRequest(m, diags).Validate() {
+		attribute, _, _ := strings.Cut(validation.Field, ".")
+		attribute, _, _ = strings.Cut(attribute, "[")
+		if attribute == "api_keys" {
+			attribute = "api_key_wo"
+		}
+		if skip[attribute] {
+			continue
+		}
+		if storedModels && bedrock != nil &&
+			(validation.Field == "settings.model" && bedrock.Model.IsNull() ||
+				validation.Field == "settings.small_fast_model" && bedrock.SmallFastModel.IsNull()) {
+			continue
+		}
+		diags.AddAttributeError(path.Root(attribute), "Invalid AI Provider Configuration", validation.Detail)
 	}
 }
 
@@ -973,17 +969,6 @@ func (bedrockExternalIDPlanModifier) PlanModifyString(ctx context.Context, req p
 	}
 	// No role and none stored: no ID.
 	resp.PlanValue = types.StringNull()
-}
-
-func validateAIProviderBaseURL(addError func(path.Path, string, string), attrPath path.Path, raw string) {
-	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		addError(attrPath, "Invalid Base URL", "`base_url` must be an absolute URL, for example `https://api.example.com`.")
-		return
-	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		addError(attrPath, "Invalid Base URL", fmt.Sprintf("`base_url` scheme must be `http` or `https`, got `%s`.", parsed.Scheme))
-	}
 }
 
 func addValidationErrors(diags *diag.Diagnostics, validations []codersdk.ValidationError) {
