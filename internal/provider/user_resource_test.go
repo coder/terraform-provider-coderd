@@ -1,13 +1,17 @@
 package provider
 
 import (
+	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"text/template"
 
+	"github.com/coder/coder/v2/codersdk"
 	"github.com/coder/terraform-provider-coderd/integration"
+	"github.com/google/uuid"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
@@ -184,6 +188,8 @@ func TestAccUserResourceServiceAccount(t *testing.T) {
 	ctx := t.Context()
 	// Service accounts are a Premium feature, so a licensed deployment is required.
 	client := integration.StartCoder(ctx, t, "user_service_account_acc", integration.UseLicense)
+	otherOrg, err := client.CreateOrganization(ctx, codersdk.CreateOrganizationRequest{Name: "tf-acc-other"})
+	require.NoError(t, err)
 
 	cfg := testAccUserResourceConfig{
 		URL:              client.URL.String(),
@@ -193,6 +199,7 @@ func TestAccUserResourceServiceAccount(t *testing.T) {
 		Roles:            new([]string{"template-admin"}),
 		IsServiceAccount: new(true),
 	}
+	cfg.DefaultOrganizationID = new(otherOrg.ID.String())
 
 	// Changing an unrelated attribute (name) on a service account exercises the
 	// UseStateForUnknown plan modifier on `email`: without it the planned value
@@ -228,6 +235,17 @@ func TestAccUserResourceServiceAccount(t *testing.T) {
 					resource.TestCheckResourceAttr("coderd_user.test", "email", ""),
 					resource.TestCheckResourceAttr("coderd_user.test", "roles.#", "1"),
 					resource.TestCheckTypeSetElemAttr("coderd_user.test", "roles.*", "template-admin"),
+					// Coder adds a new user to the provider's default organization.
+					func(*terraform.State) error {
+						user, err := client.User(ctx, "service-account")
+						if err != nil {
+							return err
+						}
+						if !slices.Equal(user.OrganizationIDs, []uuid.UUID{otherOrg.ID}) {
+							return fmt.Errorf("expected the user to be a member of organization %s only, got %v", otherOrg.ID, user.OrganizationIDs)
+						}
+						return nil
+					},
 				),
 			},
 			// Import by ID
@@ -252,6 +270,10 @@ func TestAccUserResourceServiceAccount(t *testing.T) {
 			// "(known after apply)" — the email attribute's UseStateForUnknown
 			// modifier preserves the prior state value across unrelated updates.
 			{
+				// A user who has left every organization can still be read and updated.
+				PreConfig: func() {
+					require.NoError(t, client.DeleteOrganizationMember(ctx, otherOrg.ID, "service-account"))
+				},
 				Config: cfgRenamed.String(t),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
@@ -361,6 +383,8 @@ type testAccUserResourceConfig struct {
 	URL   string
 	Token string
 
+	DefaultOrganizationID *string
+
 	Username         *string
 	Name             *string
 	Email            *string
@@ -377,6 +401,7 @@ func (c testAccUserResourceConfig) String(t *testing.T) string {
 provider coderd {
 	url = "{{.URL}}"
 	token = "{{.Token}}"
+	default_organization_id = {{orNull .DefaultOrganizationID}}
 }
 
 resource "coderd_user" "test" {

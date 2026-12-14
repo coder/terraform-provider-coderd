@@ -22,11 +22,13 @@ data "coderd_user" "ethan" {
 }
 
 resource "coderd_user" "ethan2" {
-  username  = "${data.coderd_user.ethan.username}2"
-  name      = "${data.coderd_user.ethan.name}2"
-  email     = "${data.coderd_user.ethan.email}.au"
-  roles     = data.coderd_user.ethan.roles
-  suspended = data.coderd_user.ethan.suspended
+  username   = "${data.coderd_user.ethan.username}2"
+  name       = "${data.coderd_user.ethan.name}2"
+  email      = "${data.coderd_user.ethan.email}.au"
+  roles      = data.coderd_user.ethan.roles
+  login_type = data.coderd_user.ethan.login_type
+  password   = "SomeSecurePassword!"
+  suspended  = data.coderd_user.ethan.suspended
 }
 
 data "coderd_organization" "default" {

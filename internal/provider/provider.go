@@ -106,7 +106,7 @@ The coderd provider can be used to manage resources on a Coder deployment. The p
 				Optional:            true,
 			},
 			"default_organization_id": schema.StringAttribute{
-				MarkdownDescription: "Default organization ID to use when creating resources. Defaults to the first organization the token has access to.",
+				MarkdownDescription: "Default organization ID to use when creating resources. Defaults to the only organization that the token's user belongs to, or to the deployment's default organization if that user belongs to several.",
 				CustomType:          UUIDType,
 				Optional:            true,
 			},
@@ -198,12 +198,12 @@ func (p *CoderdProvider) Configure(ctx context.Context, req provider.ConfigureRe
 		}
 	}
 	if data.DefaultOrganizationID.IsNull() {
-		user, err := client.User(ctx, codersdk.Me)
+		orgID, err := defaultOrganizationID(ctx, client)
 		if err != nil {
 			resp.Diagnostics.AddError("default_organization_id", "failed to get default organization ID: "+err.Error())
 			return
 		}
-		data.DefaultOrganizationID = UUIDValue(user.OrganizationIDs[0])
+		data.DefaultOrganizationID = UUIDValue(orgID)
 	}
 	entitlements, err := client.Entitlements(ctx)
 	if err != nil {
@@ -217,6 +217,27 @@ func (p *CoderdProvider) Configure(ctx context.Context, req provider.ConfigureRe
 	providerData.SetFeatures(entitlements.Features)
 	resp.DataSourceData = providerData
 	resp.ResourceData = providerData
+}
+
+// defaultOrganizationID returns the organization that resources use when the
+// provider configuration does not name one. Coder lists a user's organizations
+// in no particular order, so a user in several organizations has no first one.
+func defaultOrganizationID(ctx context.Context, client *codersdk.Client) (uuid.UUID, error) {
+	user, err := client.User(ctx, codersdk.Me)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if len(user.OrganizationIDs) == 1 {
+		return user.OrganizationIDs[0], nil
+	}
+	org, err := client.OrganizationByName(ctx, codersdk.DefaultOrganization)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf(
+			"the token's user belongs to %d organizations and cannot read the deployment's default organization, "+
+				"set `default_organization_id` in the provider configuration: %w",
+			len(user.OrganizationIDs), err)
+	}
+	return org.ID, nil
 }
 
 func (p *CoderdProvider) Resources(ctx context.Context) []func() resource.Resource {
