@@ -129,6 +129,13 @@ func TestIntegration(t *testing.T) {
 					orgRoles[i] = role.Name
 				}
 				assert.Equal(t, []string{"organization-auditor"}, orgRoles)
+
+				// Check dean's group membership in the other organization.
+				otherTeam, err := c.GroupByOrgAndName(ctx, otherOrg.ID, "other-team")
+				assert.NoError(t, err)
+				if assert.Len(t, otherTeam.Members, 1) {
+					assert.Equal(t, "dean", otherTeam.Members[0].Username)
+				}
 			},
 		},
 		{
