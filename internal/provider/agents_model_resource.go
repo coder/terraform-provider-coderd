@@ -207,9 +207,6 @@ func (r *AgentsModelResource) Schema(ctx context.Context, req resource.SchemaReq
 					agentsModelConfigNotEmptyValidator{},
 					agentsModelConfigNoDroppedKeysValidator{},
 				},
-				PlanModifiers: []planmodifier.String{
-					agentsModelConfigUseStateIfSemanticallyEqual{},
-				},
 			},
 			"acl": agentsModelACLAttribute(),
 			"created_at": schema.Int64Attribute{
@@ -589,8 +586,8 @@ func agentsModelConfigToState(remote *codersdk.ChatModelCallConfig, diags *diag.
 		return newAgentsModelConfigNull()
 	}
 	// Sort keys alphabetically so the stored value matches the user's jsonencode
-	// config byte-for-byte; otherwise every post-import plan spuriously marks
-	// updated_at unknown (see agentsModelConfigSortedJSON).
+	// config byte-for-byte; otherwise the first plan after import is a spurious
+	// update (see agentsModelConfigSortedJSON).
 	sorted, err := agentsModelConfigSortedJSON(encoded)
 	if err != nil {
 		diags.AddError("Model Config Error", fmt.Sprintf("Unable to normalize returned model_config: %s", err))

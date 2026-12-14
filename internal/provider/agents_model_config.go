@@ -11,7 +11,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/attr/xattr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -117,13 +116,24 @@ func (v agentsModelConfigValue) StringSemanticEquals(ctx context.Context, newVal
 	return current == proposed, diags
 }
 
-// agentsModelConfigCanonicalJSON round-trips a model_config document through the
-// SDK type so equivalent encodings compare equal. This mirrors the encoding Coder
-// applies when it stores and returns the value.
+// agentsModelConfigCanonicalJSON re-encodes a model_config document the way
+// Coder stores and returns it, so equivalent documents compare equal.
 func agentsModelConfigCanonicalJSON(raw string) (string, error) {
 	var config codersdk.ChatModelCallConfig
 	if err := json.Unmarshal([]byte(raw), &config); err != nil {
 		return "", err
+	}
+	// Coder returns openai_config.reasoning_model as capabilities.reasoning
+	// since coder/coder#32966.
+	//nolint:staticcheck // Coder v2.38 to v2.40 only know the deprecated key.
+	if openAI := config.OpenAIConfig; openAI != nil && openAI.ReasoningModel != nil {
+		if config.Capabilities.Reasoning == nil {
+			config.Capabilities.Reasoning = openAI.ReasoningModel
+		}
+		openAI.ReasoningModel = nil
+		if *openAI == (codersdk.ChatModelOpenAIConfig{}) {
+			config.OpenAIConfig = nil
+		}
 	}
 	encoded, err := json.Marshal(config)
 	if err != nil {
@@ -139,8 +149,8 @@ func agentsModelConfigCanonicalJSON(raw string) (string, error) {
 // codersdk.ChatModelCallConfig in struct field order, which is not alphabetical;
 // without this the byte string in state never matches the user's jsonencode
 // config, and the framework's raw-byte plan guard (server_planresourcechange.go:
-// PlannedState.Raw.Equal(PriorState.Raw)) then marks the computed updated_at
-// attribute unknown on every plan after import.
+// PlannedState.Raw.Equal(PriorState.Raw)) then makes the first plan after import
+// an update that changes nothing.
 func agentsModelConfigSortedJSON(raw []byte) (string, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -153,45 +163,6 @@ func agentsModelConfigSortedJSON(raw []byte) (string, error) {
 		return "", err
 	}
 	return string(encoded), nil
-}
-
-// agentsModelConfigUseStateIfSemanticallyEqual keeps the prior state value when
-// the configured model_config canonicalizes to the same JSON. The plugin
-// framework only runs StringSemanticEquals against state during refresh/apply,
-// never against the (jsonencode-sorted) config during plan, so without this a
-// key-order-only difference between state and config yields a perpetual no-op
-// diff. This surfaces after `terraform import` (Read stores Coder's struct-order
-// JSON, which the alphabetical jsonencode config never matches byte-for-byte).
-type agentsModelConfigUseStateIfSemanticallyEqual struct{}
-
-var _ planmodifier.String = agentsModelConfigUseStateIfSemanticallyEqual{}
-
-func (agentsModelConfigUseStateIfSemanticallyEqual) Description(_ context.Context) string {
-	return "Keeps the prior model_config when the configured value is semantically equal."
-}
-
-func (m agentsModelConfigUseStateIfSemanticallyEqual) MarkdownDescription(ctx context.Context) string {
-	return m.Description(ctx)
-}
-
-func (agentsModelConfigUseStateIfSemanticallyEqual) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
-	if req.StateValue.IsNull() || req.StateValue.IsUnknown() {
-		return
-	}
-	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
-		return
-	}
-	stateCanon, err := agentsModelConfigCanonicalJSON(req.StateValue.ValueString())
-	if err != nil {
-		return
-	}
-	configCanon, err := agentsModelConfigCanonicalJSON(req.ConfigValue.ValueString())
-	if err != nil {
-		return
-	}
-	if stateCanon == configCanon {
-		resp.PlanValue = req.StateValue
-	}
 }
 
 // agentsModelConfigNotEmptyValidator rejects an empty model_config (e.g. jsonencode({})):
