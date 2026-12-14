@@ -1031,6 +1031,28 @@ func TestAIProviderBedrockModelsLeftOut(t *testing.T) {
 	}
 }
 
+func TestAIProviderBedrockProtocolReportedOnce(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	config := &AIProviderResourceModel{
+		Type:    types.StringValue("bedrock"),
+		Name:    types.StringValue("bedrock"),
+		BaseURL: types.StringValue("https://bedrock-runtime.us-east-1.amazonaws.com"),
+		Settings: &AIProviderSettingsModel{Bedrock: &AIProviderBedrockSettingsModel{
+			Region:   types.StringValue("us-east-1"),
+			Protocol: types.StringValue("bogus"),
+		}},
+	}
+	req := aiProviderModifyPlanRequest(t, config, config, nil)
+
+	// The schema validator on protocol reports the value, so the resource
+	// must not report it a second time.
+	resp := &fwresource.ValidateConfigResponse{}
+	(&AIProviderResource{}).ValidateConfig(ctx, fwresource.ValidateConfigRequest{Config: req.Config}, resp)
+	require.Empty(t, resp.Diagnostics.Errors())
+}
+
 func TestAIProviderUpdateRejectsBedrockCredentialBumpWithoutCredentials(t *testing.T) {
 	t.Parallel()
 

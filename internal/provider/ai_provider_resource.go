@@ -441,10 +441,10 @@ func readAIProviderConfig(ctx context.Context, config tfsdk.Config, diags *diag.
 // value when the configuration leaves one out. With storedModels, a model the
 // configuration leaves out is therefore not an error.
 func (m AIProviderResourceModel) addSDKValidationErrors(settingsKnown, storedModels bool, diags *diag.Diagnostics) {
-	// Skip type and name, which their schema validators report, and any rule
-	// that reads a value Terraform does not know yet; Terraform validates
-	// again once the value is known. Settings rules also read type, and the
-	// Bedrock region can come from base_url.
+	// Skip type, name and the Bedrock protocol, which their schema validators
+	// report, and any rule that reads a value Terraform does not know yet;
+	// Terraform validates again once the value is known. Settings rules also
+	// read type, and the Bedrock region can come from base_url.
 	skip := map[string]bool{
 		"type":     true,
 		"name":     true,
@@ -458,7 +458,7 @@ func (m AIProviderResourceModel) addSDKValidationErrors(settingsKnown, storedMod
 		if attribute == "api_keys" {
 			attribute = "api_key_wo"
 		}
-		if skip[attribute] {
+		if skip[attribute] || validation.Field == "settings.protocol" {
 			continue
 		}
 		if storedModels && bedrock != nil &&
