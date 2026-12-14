@@ -53,3 +53,18 @@ resource "coderd_group" "employees" {
 data "coderd_group" "employees" {
   id = resource.coderd_group.employees.id
 }
+
+data "coderd_organization" "other" {
+  name = "other"
+}
+
+resource "coderd_organization_member" "dean_default" {
+  organization_id = data.coderd_organization.default.id
+  user_id         = resource.coderd_user.dean.id
+  roles           = ["organization-auditor"]
+}
+
+resource "coderd_organization_member" "dean_other" {
+  organization_id = data.coderd_organization.other.id
+  user_id         = resource.coderd_user.dean.id
+}

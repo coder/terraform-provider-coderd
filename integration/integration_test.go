@@ -117,6 +117,18 @@ func TestIntegration(t *testing.T) {
 				ethan2, err := c.User(ctx, "ethan2")
 				assert.NoError(t, err)
 				assert.Equal(t, []uuid.UUID{defaultOrg.ID}, ethan2.OrganizationIDs)
+
+				// Check dean's organization memberships.
+				otherOrg, err := c.OrganizationByName(ctx, "other")
+				assert.NoError(t, err)
+				assert.ElementsMatch(t, []uuid.UUID{defaultOrg.ID, otherOrg.ID}, user.OrganizationIDs)
+				member, err := c.OrganizationMember(ctx, defaultOrg.ID.String(), user.ID.String())
+				assert.NoError(t, err)
+				orgRoles := make([]string, len(member.Roles))
+				for i, role := range member.Roles {
+					orgRoles[i] = role.Name
+				}
+				assert.Equal(t, []string{"organization-auditor"}, orgRoles)
 			},
 		},
 		{
