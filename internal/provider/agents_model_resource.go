@@ -28,9 +28,17 @@ import (
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
 
-// agentsModelMinVersion is the first Coder release that includes the
-// organization-scoped chat model API.
-const agentsModelMinVersion = "2.37.0"
+const (
+	// agentsModelMinVersion is the first Coder release that includes the
+	// organization-scoped chat model API.
+	agentsModelMinVersion = "2.37.0"
+	// agentsModelReasoningModelMinVersion is the first Coder release with
+	// openai_config.reasoning_model.
+	agentsModelReasoningModelMinVersion = "2.38.0"
+	// agentsModelReasoningModelOnlyVersions are the Coder releases that take
+	// openai_config.reasoning_model but not capabilities.reasoning.
+	agentsModelReasoningModelOnlyVersions = "v2.38 to v2.40"
+)
 
 var (
 	_ resource.Resource                = &AgentsModelResource{}
@@ -200,7 +208,7 @@ func (r *AgentsModelResource) Schema(ctx context.Context, req resource.SchemaReq
 			// JSON, not typed attributes: ChatModelCallConfig is large, evolving,
 			// and its provider_options is a tagged union Terraform can't express.
 			"model_config": schema.StringAttribute{
-				MarkdownDescription: "Optional JSON blob of per-call tuning for the model, such as `max_output_tokens`, `temperature`, `top_p`, and `provider_options`. See the field reference (including per-provider `provider_options`) at https://pkg.go.dev/github.com/coder/coder/v2/codersdk#ChatModelCallConfig.",
+				MarkdownDescription: "Optional JSON blob of per-call tuning for the model, such as `max_output_tokens`, `temperature`, `top_p`, and `provider_options`. See the field reference (including per-provider `provider_options`) at https://pkg.go.dev/github.com/coder/coder/v2/codersdk#ChatModelCallConfig. On Coder " + agentsModelReasoningModelOnlyVersions + ", set `openai_config.reasoning_model` instead of `capabilities.reasoning`.",
 				CustomType:          agentsModelConfigType{},
 				Optional:            true,
 				Validators: []validator.String{
@@ -280,6 +288,7 @@ func (r *AgentsModelResource) Create(ctx context.Context, req resource.CreateReq
 			modelConfig = refreshed
 		}
 	}
+	checkReasoningDropped(plan, modelConfig, &resp.Diagnostics)
 	// Save state even on error so Terraform taints the model instead of
 	// orphaning it.
 	state := stateFromModelConfig(modelConfig, providerType, acl, &resp.Diagnostics)
@@ -411,6 +420,7 @@ func (r *AgentsModelResource) Update(ctx context.Context, req resource.UpdateReq
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	checkReasoningDropped(plan, modelConfig, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &updated)...)
 }
 
@@ -492,6 +502,33 @@ func (r *AgentsModelResource) agentsModelCreateDiag(ctx context.Context, organiz
 			probeEndpoint, createErr, probeErr),
 	)
 	return diags
+}
+
+// A Coder server drops a reasoning override it does not take under the key
+// the config uses, so Terraform reports an inconsistent result. Fail loudly
+// instead (mirrors checkIconDropped).
+func checkReasoningDropped(plan AgentsModelResourceModel, model codersdk.ChatModel, diags *diag.Diagnostics) {
+	config := agentsModelDecodeConfig(plan.ModelConfig, diags)
+	want := agentsModelConfigReasoning(config)
+	if want == nil {
+		return
+	}
+	if got := agentsModelConfigReasoning(model.ModelConfig); got != nil && *got == *want {
+		return
+	}
+	if config.Capabilities.Reasoning != nil {
+		diags.AddAttributeError(
+			path.Root("model_config"),
+			"capabilities.reasoning not supported by this Coder deployment",
+			"The Coder server accepted the request but did not persist `capabilities.reasoning`, which means it predates the setting. On Coder "+agentsModelReasoningModelOnlyVersions+", set `openai_config.reasoning_model` instead.",
+		)
+		return
+	}
+	diags.AddAttributeError(
+		path.Root("model_config"),
+		"openai_config.reasoning_model not stored by this Coder deployment",
+		"The Coder server accepted the request but did not persist `openai_config.reasoning_model`. Either the model does not take OpenAI's reasoning request shape (a Claude model, for example), where the setting has no effect, or the Coder deployment is older than v"+agentsModelReasoningModelMinVersion+". Remove `openai_config.reasoning_model`.",
+	)
 }
 
 func (m AgentsModelResourceModel) createRequest(diags *diag.Diagnostics) codersdk.CreateChatModelRequest {

@@ -547,6 +547,54 @@ func TestAgentsModelDecodeConfig(t *testing.T) {
 	})
 }
 
+// The stored values are what Coder v2.40.1 and main return for each config.
+func TestAgentsModelCheckReasoningDropped(t *testing.T) {
+	t.Parallel()
+
+	const (
+		newKeyDropped = "capabilities.reasoning not supported by this Coder deployment"
+		oldKeyDropped = "openai_config.reasoning_model not stored by this Coder deployment"
+	)
+	for name, tc := range map[string]struct {
+		planned     string
+		stored      string
+		wantSummary string
+	}{
+		"new key dropped by v2.40":                 {planned: `{"capabilities":{"reasoning":true},"temperature":0.7}`, stored: `{"temperature":0.7}`, wantSummary: newKeyDropped},
+		"new key dropped with nothing left":        {planned: `{"capabilities":{"reasoning":true}}`, wantSummary: newKeyDropped},
+		"new key stored by main":                   {planned: `{"capabilities":{"reasoning":true}}`, stored: `{"capabilities":{"reasoning":true}}`},
+		"old key stored by v2.40":                  {planned: `{"openai_config":{"reasoning_model":true}}`, stored: `{"openai_config":{"reasoning_model":true}}`},
+		"old key moved by main":                    {planned: `{"openai_config":{"reasoning_model":false}}`, stored: `{"capabilities":{"reasoning":false}}`},
+		"old key dropped by main":                  {planned: `{"openai_config":{"reasoning_model":true},"temperature":0.7}`, stored: `{"temperature":0.7}`, wantSummary: oldKeyDropped},
+		"both keys, v2.40 stores the old one":      {planned: `{"capabilities":{"reasoning":true},"openai_config":{"reasoning_model":true}}`, stored: `{"openai_config":{"reasoning_model":true}}`},
+		"keys differ, v2.40 stores the old one":    {planned: `{"capabilities":{"reasoning":false},"openai_config":{"reasoning_model":true}}`, stored: `{"openai_config":{"reasoning_model":true}}`, wantSummary: newKeyDropped},
+		"model_config without a reasoning setting": {planned: `{"temperature":0.7}`, stored: `{"temperature":0.7}`},
+		"no model_config":                          {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := AgentsModelResourceModel{ModelConfig: newAgentsModelConfigNull()}
+			if tc.planned != "" {
+				plan.ModelConfig = newAgentsModelConfigValue(tc.planned)
+			}
+			var model codersdk.ChatModel
+			if tc.stored != "" {
+				model.ModelConfig = decodeAgentsModelConfigForTest(t, tc.stored)
+			}
+
+			var diags diag.Diagnostics
+			checkReasoningDropped(plan, model, &diags)
+			if tc.wantSummary == "" {
+				require.False(t, diags.HasError(), diags.Errors())
+				return
+			}
+			require.Len(t, diags.Errors(), 1)
+			require.Equal(t, tc.wantSummary, diags.Errors()[0].Summary())
+		})
+	}
+}
+
 func TestAgentsModelConfigNotEmptyValidator(t *testing.T) {
 	t.Parallel()
 
@@ -802,6 +850,9 @@ func TestAccAgentsModelResource(t *testing.T) {
 	cfg2.CompressionThreshold = 60
 	cfg2.MaxOutputTokens = 4096
 	cfg2.Temperature = "0.2"
+	droppedReasoning, droppedReasoningError := accAgentsModelDroppedReasoning(ctx, t, client, aiProvider.ID)
+	cfg1Dropped, cfg2Dropped := cfg1, cfg2
+	cfg1Dropped.Reasoning, cfg2Dropped.Reasoning = droppedReasoning, droppedReasoning
 
 	// Captured from the applied state so the import step can compare model_config semantically.
 	var priorModelConfig string
@@ -812,7 +863,17 @@ func TestAccAgentsModelResource(t *testing.T) {
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
+				Config:      cfg1Dropped.String(t),
+				ExpectError: droppedReasoningError,
+			},
+			{
 				Config: cfg1.String(t),
+				// The failed create left the model in state, tainted.
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("coderd_agents_model.sonnet", plancheck.ResourceActionReplace),
+					},
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttrSet("coderd_agents_model.sonnet", "id"),
 					resource.TestCheckResourceAttr("coderd_agents_model.sonnet", "organization_id", organization.ID.String()),
@@ -860,8 +921,35 @@ func TestAccAgentsModelResource(t *testing.T) {
 				Config:   cfg2.String(t),
 				PlanOnly: true,
 			},
+			{
+				Config:      cfg2Dropped.String(t),
+				ExpectError: droppedReasoningError,
+			},
 		},
 	})
+}
+
+// accAgentsModelDroppedReasoning returns the reasoning setting that the
+// deployment drops from a Claude model, and the error an apply of it must
+// report. Coder v2.40 and older do not know capabilities.reasoning. Coder main
+// stores it and drops openai_config.reasoning_model, but reports the version
+// of the last release, so this asks the deployment.
+func accAgentsModelDroppedReasoning(ctx context.Context, t *testing.T, client *codersdk.Client, aiProviderID uuid.UUID) (string, *regexp.Regexp) {
+	t.Helper()
+	organizationID := accDefaultOrganizationID(ctx, t, client)
+	exp := codersdk.NewExperimentalClient(client)
+	probe, err := exp.CreateChatModel(ctx, organizationID, codersdk.CreateChatModelRequest{
+		AIProviderID: &aiProviderID,
+		Model:        "claude-reasoning-probe",
+		ContextLimit: new(int64(200000)),
+		ModelConfig:  &codersdk.ChatModelCallConfig{Capabilities: codersdk.ChatModelCapabilities{Reasoning: new(true)}},
+	})
+	require.NoError(t, err, "create the probe model")
+	require.NoError(t, exp.DeleteChatModel(ctx, organizationID, probe.ID), "delete the probe model")
+	if probe.ModelConfig == nil || probe.ModelConfig.Capabilities.Reasoning == nil {
+		return "capabilities = { reasoning = true }", regexp.MustCompile(`capabilities\.reasoning not supported by this Coder deployment`)
+	}
+	return "openai_config = { reasoning_model = true }", regexp.MustCompile(`openai_config\.reasoning_model not stored by this Coder deployment`)
 }
 
 // TestAccAgentsModelResourceModelConfigNoDrift proves the custom type prevents a
@@ -880,7 +968,7 @@ func TestAccAgentsModelResourceModelConfigNoDrift(t *testing.T) {
 	require.NoError(t, err, "fetch buildinfo")
 	reasoning := ""
 	// Coder v2.37 has no openai_config.reasoning_model and drops it.
-	if semver.Compare(buildInfo.CanonicalVersion(), "v2.38.0") >= 0 {
+	if semver.Compare(buildInfo.CanonicalVersion(), "v"+agentsModelReasoningModelMinVersion) >= 0 {
 		reasoning = "openai_config = { reasoning_model = true }"
 	}
 
@@ -1062,6 +1150,7 @@ type testAccAgentsModelResourceConfig struct {
 	CompressionThreshold int
 	MaxOutputTokens      int
 	Temperature          string
+	Reasoning            string
 }
 
 func (c testAccAgentsModelResourceConfig) String(t *testing.T) string {
@@ -1086,6 +1175,7 @@ resource "coderd_agents_model" "sonnet" {
   model_config = jsonencode({
     max_output_tokens = {{.MaxOutputTokens}}
     temperature       = {{.Temperature}}
+    {{.Reasoning}}
   })
 }
 `

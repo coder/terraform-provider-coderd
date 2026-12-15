@@ -127,9 +127,7 @@ func agentsModelConfigCanonicalJSON(raw string) (string, error) {
 	// since coder/coder#32966.
 	//nolint:staticcheck // Coder v2.38 to v2.40 only know the deprecated key.
 	if openAI := config.OpenAIConfig; openAI != nil && openAI.ReasoningModel != nil {
-		if config.Capabilities.Reasoning == nil {
-			config.Capabilities.Reasoning = openAI.ReasoningModel
-		}
+		config.Capabilities.Reasoning = agentsModelConfigReasoning(&config)
 		openAI.ReasoningModel = nil
 		if *openAI == (codersdk.ChatModelOpenAIConfig{}) {
 			config.OpenAIConfig = nil
@@ -140,6 +138,21 @@ func agentsModelConfigCanonicalJSON(raw string) (string, error) {
 		return "", err
 	}
 	return string(encoded), nil
+}
+
+// agentsModelConfigReasoning returns the reasoning override of a model_config
+// under either of its keys. capabilities.reasoning wins, as it does in Coder.
+func agentsModelConfigReasoning(config *codersdk.ChatModelCallConfig) *bool {
+	switch {
+	case config == nil:
+		return nil
+	case config.Capabilities.Reasoning != nil:
+		return config.Capabilities.Reasoning
+	case config.OpenAIConfig != nil:
+		//nolint:staticcheck // Coder v2.38 to v2.40 only know the deprecated key.
+		return config.OpenAIConfig.ReasoningModel
+	}
+	return nil
 }
 
 // agentsModelConfigSortedJSON re-encodes a JSON document with object keys sorted
