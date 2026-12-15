@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/coder/coder/v2/codersdk"
@@ -97,28 +98,34 @@ func (r *AIProviderResource) ModifyPlan(ctx context.Context, req resource.Modify
 		"Experimental Resource",
 		"coderd_ai_provider is experimental. Changes are expected, and it is not recommended for production use.",
 	)
-	if req.State.Raw.IsNull() {
-		// Nothing is stored yet, so a Bedrock model the configuration leaves
-		// out is missing.
-		if config, settingsKnown, ok := readAIProviderConfig(ctx, req.Config, &resp.Diagnostics); ok {
-			config.addSDKValidationErrors(settingsKnown, false, &resp.Diagnostics)
-		}
+	// A destroy and a plan that changes nothing send no request.
+	if req.Plan.Raw.IsNull() || req.Plan.Raw.Equal(req.State.Raw) {
+		return
+	}
+	config, settingsKnown, ok := readAIProviderConfig(ctx, req.Config, &resp.Diagnostics)
+	if !ok {
+		return
+	}
+	var plan AIProviderResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	var version, priorVersion types.Int64
-	var key types.String
-	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("api_key_wo_version"), &version)...)
-	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("api_key_wo_version"), &priorVersion)...)
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("api_key_wo"), &key)...)
-	if resp.Diagnostics.HasError() || version.IsNull() || version.IsUnknown() || version.Equal(priorVersion) || key.IsUnknown() {
+	// Build the request the apply will send and report what would refuse it.
+	if req.State.Raw.IsNull() {
+		createReq := plan.createRequest(config, &resp.Diagnostics)
+		config.addSDKValidationErrors(createReq.Validate(), settingsKnown, &resp.Diagnostics)
 		return
 	}
-	if key.IsNull() {
-		addMissingAPIKeyError(&resp.Diagnostics)
+	var state AIProviderResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
-	if key.ValueString() == "" {
+	patch := plan.updateRequest(state, config, &resp.Diagnostics)
+	config.addSDKValidationErrors(patch.Validate(), settingsKnown, &resp.Diagnostics)
+	if patch.APIKeys != nil && len(*patch.APIKeys) == 0 {
 		resp.Diagnostics.AddAttributeWarning(
 			path.Root("api_key_wo"),
 			"Deleting Stored API Key",
@@ -405,8 +412,12 @@ func (r *AIProviderResource) ValidateConfig(ctx context.Context, req resource.Va
 		resp.Diagnostics.AddAttributeError(path.Root("settings"), "Invalid Settings", "`settings` must include a `bedrock` or `claude_platform_aws` block, or be omitted.")
 	}
 
-	// This may be an existing provider, which keeps the Bedrock models it has.
-	data.addSDKValidationErrors(settingsKnown, true, &resp.Diagnostics)
+	// The Bedrock models are Computed: an existing provider keeps a stored model
+	// the configuration leaves out, so only the plan can tell if one is missing.
+	validations := slices.DeleteFunc(data.createRequest(data, &resp.Diagnostics).Validate(), func(v codersdk.ValidationError) bool {
+		return v.Field == "settings.model" || v.Field == "settings.small_fast_model"
+	})
+	data.addSDKValidationErrors(validations, settingsKnown, &resp.Diagnostics)
 }
 
 // readAIProviderConfig decodes the configuration. ok is false while it cannot
@@ -434,13 +445,9 @@ func readAIProviderConfig(ctx context.Context, config tfsdk.Config, diags *diag.
 	return data, settingsKnown, !diags.HasError()
 }
 
-// addSDKValidationErrors reports what codersdk's Validate says about the
-// configuration, on the attribute each error belongs to.
-//
-// The Bedrock models are Computed, so an existing provider keeps the stored
-// value when the configuration leaves one out. With storedModels, a model the
-// configuration leaves out is therefore not an error.
-func (m AIProviderResourceModel) addSDKValidationErrors(settingsKnown, storedModels bool, diags *diag.Diagnostics) {
+// addSDKValidationErrors reports codersdk validation errors on the attribute
+// each belongs to.
+func (m AIProviderResourceModel) addSDKValidationErrors(validations []codersdk.ValidationError, settingsKnown bool, diags *diag.Diagnostics) {
 	// Skip type, name and the Bedrock protocol, which their schema validators
 	// report, and any rule that reads a value Terraform does not know yet;
 	// Terraform validates again once the value is known. Settings rules also
@@ -451,19 +458,13 @@ func (m AIProviderResourceModel) addSDKValidationErrors(settingsKnown, storedMod
 		"base_url": m.BaseURL.IsUnknown(),
 		"settings": !settingsKnown || m.Type.IsUnknown() || m.BaseURL.IsUnknown(),
 	}
-	bedrock := m.bedrock()
-	for _, validation := range m.createRequest(m, diags).Validate() {
+	for _, validation := range validations {
 		attribute, _, _ := strings.Cut(validation.Field, ".")
 		attribute, _, _ = strings.Cut(attribute, "[")
 		if attribute == "api_keys" {
 			attribute = "api_key_wo"
 		}
 		if skip[attribute] || validation.Field == "settings.protocol" {
-			continue
-		}
-		if storedModels && bedrock != nil &&
-			(validation.Field == "settings.model" && bedrock.Model.IsNull() ||
-				validation.Field == "settings.small_fast_model" && bedrock.SmallFastModel.IsNull()) {
 			continue
 		}
 		diags.AddAttributeError(path.Root(attribute), "Invalid AI Provider Configuration", validation.Detail)
@@ -646,11 +647,10 @@ func (m AIProviderResourceModel) updateRequest(state, config AIProviderResourceM
 
 	// Rotate the API key only when its version changes to a concrete value. A
 	// null version preserves the stored key rather than clearing it; an empty
-	// key deletes it.
-	if !m.APIKeyWOVersion.IsNull() && !m.APIKeyWOVersion.Equal(state.APIKeyWOVersion) {
+	// key deletes it. While planning, the version or the key can be unknown.
+	if !m.APIKeyWOVersion.IsNull() && !m.APIKeyWOVersion.IsUnknown() && !config.APIKeyWO.IsUnknown() && !m.APIKeyWOVersion.Equal(state.APIKeyWOVersion) {
 		switch {
-		case config.APIKeyWO.IsNull() || config.APIKeyWO.IsUnknown():
-			// ModifyPlan reports this at plan time unless the version was unknown then.
+		case config.APIKeyWO.IsNull():
 			addMissingAPIKeyError(diags)
 		case config.APIKeyWO.ValueString() == "":
 			patch.APIKeys = &[]codersdk.AIProviderKeyMutation{}
@@ -686,7 +686,7 @@ func (m AIProviderResourceModel) sdkSettings(config AIProviderResourceModel, inc
 		Protocol:       bedrockProtocol(bedrock.Protocol),
 	}
 	if includeCredentials {
-		if cfgBedrock == nil || cfgBedrock.AccessKeyWO.IsNull() || cfgBedrock.AccessKeyWO.IsUnknown() || cfgBedrock.AccessKeySecretWO.IsNull() || cfgBedrock.AccessKeySecretWO.IsUnknown() {
+		if cfgBedrock == nil || cfgBedrock.AccessKeyWO.IsNull() || cfgBedrock.AccessKeySecretWO.IsNull() {
 			diags.AddAttributeError(path.Root("settings").AtName("bedrock"), "Missing Bedrock Credentials", "Bedrock credential version changed, so both `access_key_wo` and `access_key_secret_wo` must be configured. Use empty strings for both to clear stored credentials.")
 			return codersdk.AIProviderSettings{}
 		}
@@ -951,9 +951,10 @@ func bedrockCredentialsConfigured(b *AIProviderBedrockSettingsModel) bool {
 
 // credentialsVersionChanged reports whether the planned credential version
 // requires resending credentials. A null planned version preserves stored
-// credentials rather than rotating them.
+// credentials rather than rotating them, and a version that is unknown while
+// planning decides nothing yet.
 func credentialsVersionChanged(plan, state *AIProviderBedrockSettingsModel) bool {
-	if plan == nil || plan.CredentialsWOVersion.IsNull() {
+	if plan == nil || plan.CredentialsWOVersion.IsNull() || plan.CredentialsWOVersion.IsUnknown() {
 		return false
 	}
 	if state == nil {

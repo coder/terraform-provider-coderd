@@ -931,6 +931,7 @@ func TestAIProviderModifyPlanAPIKey(t *testing.T) {
 		{name: "version bumped with key", state: prior, config: model(types.Int64Value(2), types.StringValue("sk-rotated"))},
 		{name: "version unchanged without key", state: prior, config: model(types.Int64Value(1), types.StringNull())},
 		{name: "version unknown without key", state: prior, config: model(types.Int64Unknown(), types.StringNull())},
+		{name: "version bumped with unknown key", state: prior, config: model(types.Int64Value(2), types.StringUnknown())},
 		{name: "create with empty key", config: model(types.Int64Value(1), types.StringValue(""))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -983,11 +984,12 @@ func TestAIProviderBedrockModelsLeftOut(t *testing.T) {
 
 	ctx := t.Context()
 	r := &AIProviderResource{}
-	bedrock := func(protocol, model types.String) *AIProviderResourceModel {
+	bedrock := func(displayName string, protocol, model types.String) *AIProviderResourceModel {
 		return &AIProviderResourceModel{
-			Type:    types.StringValue("bedrock"),
-			Name:    types.StringValue("bedrock"),
-			BaseURL: types.StringValue("https://bedrock-runtime.us-east-1.amazonaws.com"),
+			Type:        types.StringValue("bedrock"),
+			Name:        types.StringValue("bedrock"),
+			DisplayName: types.StringValue(displayName),
+			BaseURL:     types.StringValue("https://bedrock-runtime.us-east-1.amazonaws.com"),
 			Settings: &AIProviderSettingsModel{Bedrock: &AIProviderBedrockSettingsModel{
 				Region:         types.StringValue("us-east-1"),
 				Protocol:       protocol,
@@ -996,23 +998,33 @@ func TestAIProviderBedrockModelsLeftOut(t *testing.T) {
 			}},
 		}
 	}
-	leftOut := bedrock(types.StringNull(), types.StringNull())
+	none, mantle, stored := types.StringNull(), types.StringValue("mantle"), types.StringValue("stored-model")
+	bothMissing := []string{
+		"model is required for the invoke-model protocol",
+		"small_fast_model is required for the invoke-model protocol",
+	}
 
 	for _, tc := range []struct {
-		name       string
-		state      *AIProviderResourceModel
-		config     *AIProviderResourceModel
+		name   string
+		state  *AIProviderResourceModel
+		config *AIProviderResourceModel
+		// plan is the config when nil. Terraform plans a model the config
+		// leaves out as the stored one.
+		plan       *AIProviderResourceModel
 		wantErrors []string
 	}{
-		{name: "create", config: leftOut, wantErrors: []string{
-			"model is required for the invoke-model protocol",
-			"small_fast_model is required for the invoke-model protocol",
-		}},
-		{name: "create on mantle", config: bedrock(types.StringValue("mantle"), types.StringNull())},
-		{name: "existing provider", state: bedrock(types.StringNull(), types.StringValue("stored-model")), config: leftOut},
+		{name: "create", config: bedrock("A", none, none), wantErrors: bothMissing},
+		{name: "create on mantle", config: bedrock("A", mantle, none)},
+		{name: "existing provider", state: bedrock("A", none, stored), config: bedrock("B", none, none), plan: bedrock("B", none, stored)},
+		{name: "mantle switched to invoke-model", state: bedrock("A", mantle, none), config: bedrock("A", none, none), wantErrors: bothMissing},
+		{name: "no stored models, nothing changes", state: bedrock("A", none, none), config: bedrock("A", none, none)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := aiProviderModifyPlanRequest(t, tc.config, tc.config, tc.state)
+			plan := tc.plan
+			if plan == nil {
+				plan = tc.config
+			}
+			req := aiProviderModifyPlanRequest(t, tc.config, plan, tc.state)
 
 			// Validation cannot tell a create from an existing provider, so
 			// only the plan may report the models.
@@ -1053,34 +1065,51 @@ func TestAIProviderBedrockProtocolReportedOnce(t *testing.T) {
 	require.Empty(t, resp.Diagnostics.Errors())
 }
 
-func TestAIProviderUpdateRejectsBedrockCredentialBumpWithoutCredentials(t *testing.T) {
+func TestAIProviderModifyPlanBedrockCredentials(t *testing.T) {
 	t.Parallel()
 
-	state := AIProviderResourceModel{
-		Type:    types.StringValue(string(codersdk.AIProviderTypeBedrock)),
-		Enabled: types.BoolValue(true),
-		BaseURL: types.StringValue("https://bedrock-runtime.us-east-1.amazonaws.com"),
-		Settings: &AIProviderSettingsModel{Bedrock: &AIProviderBedrockSettingsModel{
-			Region:               types.StringValue("us-east-1"),
-			CredentialsWOVersion: types.Int64Value(1),
-		}},
+	ctx := t.Context()
+	r := &AIProviderResource{}
+	model := func(version types.Int64, credential types.String) *AIProviderResourceModel {
+		return &AIProviderResourceModel{
+			Type:    types.StringValue("bedrock"),
+			Name:    types.StringValue("bedrock"),
+			BaseURL: types.StringValue("https://bedrock-runtime.us-east-1.amazonaws.com"),
+			Settings: &AIProviderSettingsModel{Bedrock: &AIProviderBedrockSettingsModel{
+				Region:               types.StringValue("us-east-1"),
+				Model:                types.StringValue("model"),
+				SmallFastModel:       types.StringValue("small-fast-model"),
+				AccessKeyWO:          credential,
+				AccessKeySecretWO:    credential,
+				CredentialsWOVersion: version,
+			}},
+		}
 	}
-	// config bumps the credential version but omits the write-only credentials.
-	plan := AIProviderResourceModel{
-		Type:    state.Type,
-		Enabled: state.Enabled,
-		BaseURL: state.BaseURL,
-		Settings: &AIProviderSettingsModel{Bedrock: &AIProviderBedrockSettingsModel{
-			Region:               types.StringValue("us-east-1"),
-			CredentialsWOVersion: types.Int64Value(2),
-		}},
-	}
-	config := plan
+	prior := model(types.Int64Value(1), types.StringNull())
 
-	var diags diag.Diagnostics
-	_ = plan.updateRequest(state, config, &diags)
-	require.True(t, diags.HasError())
-	require.Contains(t, diags.Errors()[0].Summary(), "Missing Bedrock Credentials")
+	for _, tc := range []struct {
+		name       string
+		version    types.Int64
+		credential types.String
+		wantErrors []string
+	}{
+		{name: "version bumped without credentials", version: types.Int64Value(2), credential: types.StringNull(), wantErrors: []string{"Missing Bedrock Credentials"}},
+		{name: "version bumped with unknown credentials", version: types.Int64Value(2), credential: types.StringUnknown()},
+		{name: "version unknown without credentials", version: types.Int64Unknown(), credential: types.StringNull()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Write-only values are null in the plan.
+			req := aiProviderModifyPlanRequest(t, model(tc.version, tc.credential), model(tc.version, types.StringNull()), prior)
+			resp := &fwresource.ModifyPlanResponse{Plan: req.Plan}
+			r.ModifyPlan(ctx, req, resp)
+
+			var errs []string
+			for _, d := range resp.Diagnostics.Errors() {
+				errs = append(errs, d.Summary())
+			}
+			require.Equal(t, tc.wantErrors, errs)
+		})
+	}
 }
 
 func TestAIProviderUpdateRotatesBedrockCredentials(t *testing.T) {
