@@ -42,6 +42,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/mod/semver"
 )
 
 func TestAgentsModelResolveOrganizationID(t *testing.T) {
@@ -439,6 +440,30 @@ func TestAgentsModelConfigSemanticEquals(t *testing.T) {
 			equal: false,
 		},
 		{
+			name:  "deprecated reasoning_model equals capabilities.reasoning",
+			prior: `{"openai_config":{"reasoning_model":true}}`,
+			next:  `{"capabilities":{"reasoning":true}}`,
+			equal: true,
+		},
+		{
+			name:  "reasoning_model moves without its openai_config siblings",
+			prior: `{"openai_config":{"reasoning_model":false,"use_responses_api":true}}`,
+			next:  `{"capabilities":{"reasoning":false},"openai_config":{"use_responses_api":true}}`,
+			equal: true,
+		},
+		{
+			name:  "capabilities.reasoning wins over reasoning_model",
+			prior: `{"capabilities":{"reasoning":false},"openai_config":{"reasoning_model":true}}`,
+			next:  `{"capabilities":{"reasoning":false}}`,
+			equal: true,
+		},
+		{
+			name:  "reasoning_model dropped by Coder is not equal",
+			prior: `{"openai_config":{"reasoning_model":true},"temperature":0.5}`,
+			next:  `{"temperature":0.5}`,
+			equal: false,
+		},
+		{
 			// Non-object JSON cannot canonicalize through the SDK struct, so the
 			// comparison falls back to jsontypes' JSON-level semantic equality.
 			name:  "non-object json falls back to json equality",
@@ -494,54 +519,6 @@ func TestAgentsModelConfigCanonicalJSON(t *testing.T) {
 	})
 }
 
-// TestAgentsModelConfigUseStateIfSemanticallyEqual covers the plan modifier that
-// fixes the perpetual import-path diff: the plugin framework never runs
-// StringSemanticEquals on the config->plan path, so a key-order-only difference
-// between Coder's struct-order state JSON and the alphabetical jsonencode config
-// would otherwise re-plan forever. The modifier pins the plan to state only when
-// the two canonicalize equal.
-func TestAgentsModelConfigUseStateIfSemanticallyEqual(t *testing.T) {
-	t.Parallel()
-
-	mod := agentsModelConfigUseStateIfSemanticallyEqual{}
-	planAfter := func(state, config, plan types.String) types.String {
-		resp := planmodifier.StringResponse{PlanValue: plan}
-		mod.PlanModifyString(t.Context(), planmodifier.StringRequest{
-			StateValue:  state,
-			ConfigValue: config,
-			PlanValue:   plan,
-		}, &resp)
-		return resp.PlanValue
-	}
-
-	t.Run("key-order-only difference pins state", func(t *testing.T) {
-		t.Parallel()
-		// state is Coder's struct order; config is what jsonencode emits (sorted).
-		state := types.StringValue(`{"max_output_tokens":8192,"temperature":0.7}`)
-		config := types.StringValue(`{"temperature":0.7,"max_output_tokens":8192}`)
-		require.Equal(t, state, planAfter(state, config, config))
-	})
-
-	t.Run("real value change is left alone", func(t *testing.T) {
-		t.Parallel()
-		state := types.StringValue(`{"temperature":0.7}`)
-		config := types.StringValue(`{"temperature":0.2}`)
-		require.Equal(t, config, planAfter(state, config, config))
-	})
-
-	t.Run("null state is left alone", func(t *testing.T) {
-		t.Parallel()
-		config := types.StringValue(`{"temperature":0.7}`)
-		require.Equal(t, config, planAfter(types.StringNull(), config, config))
-	})
-
-	t.Run("unknown config is left alone", func(t *testing.T) {
-		t.Parallel()
-		state := types.StringValue(`{"temperature":0.7}`)
-		require.Equal(t, types.StringUnknown(), planAfter(state, types.StringUnknown(), types.StringUnknown()))
-	})
-}
-
 func TestAgentsModelDecodeConfig(t *testing.T) {
 	t.Parallel()
 
@@ -568,6 +545,54 @@ func TestAgentsModelDecodeConfig(t *testing.T) {
 		require.Nil(t, agentsModelDecodeConfig(newAgentsModelConfigValue(`{`), &diags))
 		require.True(t, diags.HasError())
 	})
+}
+
+// The stored values are what Coder v2.40.1 and main return for each config.
+func TestAgentsModelCheckReasoningDropped(t *testing.T) {
+	t.Parallel()
+
+	const (
+		newKeyDropped = "capabilities.reasoning not supported by this Coder deployment"
+		oldKeyDropped = "openai_config.reasoning_model not stored by this Coder deployment"
+	)
+	for name, tc := range map[string]struct {
+		planned     string
+		stored      string
+		wantSummary string
+	}{
+		"new key dropped by v2.40":                 {planned: `{"capabilities":{"reasoning":true},"temperature":0.7}`, stored: `{"temperature":0.7}`, wantSummary: newKeyDropped},
+		"new key dropped with nothing left":        {planned: `{"capabilities":{"reasoning":true}}`, wantSummary: newKeyDropped},
+		"new key stored by main":                   {planned: `{"capabilities":{"reasoning":true}}`, stored: `{"capabilities":{"reasoning":true}}`},
+		"old key stored by v2.40":                  {planned: `{"openai_config":{"reasoning_model":true}}`, stored: `{"openai_config":{"reasoning_model":true}}`},
+		"old key moved by main":                    {planned: `{"openai_config":{"reasoning_model":false}}`, stored: `{"capabilities":{"reasoning":false}}`},
+		"old key dropped by main":                  {planned: `{"openai_config":{"reasoning_model":true},"temperature":0.7}`, stored: `{"temperature":0.7}`, wantSummary: oldKeyDropped},
+		"both keys, v2.40 stores the old one":      {planned: `{"capabilities":{"reasoning":true},"openai_config":{"reasoning_model":true}}`, stored: `{"openai_config":{"reasoning_model":true}}`},
+		"keys differ, v2.40 stores the old one":    {planned: `{"capabilities":{"reasoning":false},"openai_config":{"reasoning_model":true}}`, stored: `{"openai_config":{"reasoning_model":true}}`, wantSummary: newKeyDropped},
+		"model_config without a reasoning setting": {planned: `{"temperature":0.7}`, stored: `{"temperature":0.7}`},
+		"no model_config":                          {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := AgentsModelResourceModel{ModelConfig: newAgentsModelConfigNull()}
+			if tc.planned != "" {
+				plan.ModelConfig = newAgentsModelConfigValue(tc.planned)
+			}
+			var model codersdk.ChatModel
+			if tc.stored != "" {
+				model.ModelConfig = decodeAgentsModelConfigForTest(t, tc.stored)
+			}
+
+			var diags diag.Diagnostics
+			checkReasoningDropped(plan, model, &diags)
+			if tc.wantSummary == "" {
+				require.False(t, diags.HasError(), diags.Errors())
+				return
+			}
+			require.Len(t, diags.Errors(), 1)
+			require.Equal(t, tc.wantSummary, diags.Errors()[0].Summary())
+		})
+	}
 }
 
 func TestAgentsModelConfigNotEmptyValidator(t *testing.T) {
@@ -825,6 +850,9 @@ func TestAccAgentsModelResource(t *testing.T) {
 	cfg2.CompressionThreshold = 60
 	cfg2.MaxOutputTokens = 4096
 	cfg2.Temperature = "0.2"
+	droppedReasoning, droppedReasoningError := accAgentsModelDroppedReasoning(ctx, t, client, aiProvider.ID)
+	cfg1Dropped, cfg2Dropped := cfg1, cfg2
+	cfg1Dropped.Reasoning, cfg2Dropped.Reasoning = droppedReasoning, droppedReasoning
 
 	// Captured from the applied state so the import step can compare model_config semantically.
 	var priorModelConfig string
@@ -835,7 +863,17 @@ func TestAccAgentsModelResource(t *testing.T) {
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
+				Config:      cfg1Dropped.String(t),
+				ExpectError: droppedReasoningError,
+			},
+			{
 				Config: cfg1.String(t),
+				// The failed create left the model in state, tainted.
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("coderd_agents_model.sonnet", plancheck.ResourceActionReplace),
+					},
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttrSet("coderd_agents_model.sonnet", "id"),
 					resource.TestCheckResourceAttr("coderd_agents_model.sonnet", "organization_id", organization.ID.String()),
@@ -883,12 +921,40 @@ func TestAccAgentsModelResource(t *testing.T) {
 				Config:   cfg2.String(t),
 				PlanOnly: true,
 			},
+			{
+				Config:      cfg2Dropped.String(t),
+				ExpectError: droppedReasoningError,
+			},
 		},
 	})
 }
 
+// accAgentsModelDroppedReasoning returns the reasoning setting that the
+// deployment drops from a Claude model, and the error an apply of it must
+// report. Coder v2.40 and older do not know capabilities.reasoning. Coder main
+// stores it and drops openai_config.reasoning_model, but reports the version
+// of the last release, so this asks the deployment.
+func accAgentsModelDroppedReasoning(ctx context.Context, t *testing.T, client *codersdk.Client, aiProviderID uuid.UUID) (string, *regexp.Regexp) {
+	t.Helper()
+	organizationID := accDefaultOrganizationID(ctx, t, client)
+	exp := codersdk.NewExperimentalClient(client)
+	probe, err := exp.CreateChatModel(ctx, organizationID, codersdk.CreateChatModelRequest{
+		AIProviderID: &aiProviderID,
+		Model:        "claude-reasoning-probe",
+		ContextLimit: new(int64(200000)),
+		ModelConfig:  &codersdk.ChatModelCallConfig{Capabilities: codersdk.ChatModelCapabilities{Reasoning: new(true)}},
+	})
+	require.NoError(t, err, "create the probe model")
+	require.NoError(t, exp.DeleteChatModel(ctx, organizationID, probe.ID), "delete the probe model")
+	if probe.ModelConfig == nil || probe.ModelConfig.Capabilities.Reasoning == nil {
+		return "capabilities = { reasoning = true }", regexp.MustCompile(`capabilities\.reasoning not supported by this Coder deployment`)
+	}
+	return "openai_config = { reasoning_model = true }", regexp.MustCompile(`openai_config\.reasoning_model not stored by this Coder deployment`)
+}
+
 // TestAccAgentsModelResourceModelConfigNoDrift proves the custom type prevents a
-// perpetual diff when Coder re-serializes a decimal value.
+// perpetual diff when Coder re-serializes a decimal value, or returns
+// openai_config.reasoning_model as capabilities.reasoning.
 func TestAccAgentsModelResourceModelConfigNoDrift(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("TF_ACC") == "" {
@@ -897,7 +963,14 @@ func TestAccAgentsModelResourceModelConfigNoDrift(t *testing.T) {
 	ctx := t.Context()
 	client := integration.StartCoder(ctx, t, "agents_model_drift_acc", integration.UseLicense)
 	skipUnlessAgentsModelEndpoint(ctx, t, client)
-	aiProvider := createAccAgentsModelAIProvider(ctx, t, client)
+	aiProvider := createAccAgentsModelOpenAIProvider(ctx, t, client)
+	buildInfo, err := client.BuildInfo(ctx)
+	require.NoError(t, err, "fetch buildinfo")
+	reasoning := ""
+	// Coder v2.37 has no openai_config.reasoning_model and drops it.
+	if semver.Compare(buildInfo.CanonicalVersion(), "v"+agentsModelReasoningModelMinVersion) >= 0 {
+		reasoning = "openai_config = { reasoning_model = true }"
+	}
 
 	cfg := fmt.Sprintf(`
 provider "coderd" {
@@ -905,16 +978,17 @@ provider "coderd" {
   token = %q
 }
 
-resource "coderd_agents_model" "sonnet" {
+resource "coderd_agents_model" "gpt" {
   ai_provider_id = %q
-  model          = "claude-3-5-sonnet-20241022"
+  model          = "gpt-5"
   context_limit  = 200000
 
   model_config = jsonencode({
     temperature = 0.70
+    %s
   })
 }
-`, client.URL.String(), client.SessionToken(), aiProvider.ID.String())
+`, client.URL.String(), client.SessionToken(), aiProvider.ID.String(), reasoning)
 
 	resource.Test(t, resource.TestCase{
 		IsUnitTest:               true,
@@ -924,12 +998,12 @@ resource "coderd_agents_model" "sonnet" {
 			{
 				Config: cfg,
 				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttrSet("coderd_agents_model.sonnet", "id"),
+					resource.TestCheckResourceAttrSet("coderd_agents_model.gpt", "id"),
 				),
 			},
 			{
 				// Re-planning the identical config must yield an empty plan: this is
-				// the live proof that decimal trailing zeros do not cause drift.
+				// the live proof that neither re-encoding causes drift.
 				Config:   cfg,
 				PlanOnly: true,
 			},
@@ -938,17 +1012,17 @@ resource "coderd_agents_model" "sonnet" {
 }
 
 // TestAccAgentsModelResourceImportNoDrift proves that importing a model and
-// re-planning the identical config is a clean, empty plan.
+// re-planning the identical config is a clean, empty plan, and that a config
+// which differs from state only in encoding converges after one apply.
 //
 // The model is created out-of-band (so import, not a prior apply, is what seeds
 // state) and then imported. Read stores model_config as alphabetically-sorted
 // JSON (agentsModelConfigToState), which byte-matches the HCL config's jsonencode
 // output. top_p/top_k are chosen because the SDK struct order (top_p, top_k)
 // differs from jsonencode's alphabetical order (top_k, top_p): if state were
-// stored in struct order, the byte mismatch would trip the framework's raw-byte
-// plan guard (PlannedState.Raw.Equal(PriorState.Raw)) and flip the computed
-// updated_at to "known after apply" on every plan — a perpetual, non-convergent
-// diff. Sorting keys in state removes the mismatch, so the re-plan is empty.
+// stored in struct order, the byte mismatch would make the first plan after
+// import an update. Sorting keys in state removes the mismatch, so the re-plan
+// is empty.
 func TestAccAgentsModelResourceImportNoDrift(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("TF_ACC") == "" {
@@ -976,7 +1050,8 @@ func TestAccAgentsModelResourceImportNoDrift(t *testing.T) {
 	// WithoutCancel: t.Context() is already cancelled by the time cleanup runs.
 	t.Cleanup(func() { _ = exp.DeleteChatModel(context.WithoutCancel(t.Context()), organizationID, created.ID) })
 
-	cfg := fmt.Sprintf(`
+	cfgWith := func(modelConfig string) string {
+		return fmt.Sprintf(`
 provider "coderd" {
   url   = %q
   token = %q
@@ -987,12 +1062,11 @@ resource "coderd_agents_model" "sonnet" {
   model          = "claude-3-5-sonnet-20241022"
   context_limit  = 200000
 
-  model_config = jsonencode({
-    top_p = 0.9
-    top_k = 40
-  })
+  model_config = %s
 }
-`, client.URL.String(), client.SessionToken(), aiProvider.ID.String())
+`, client.URL.String(), client.SessionToken(), aiProvider.ID.String(), modelConfig)
+	}
+	cfg := cfgWith(`jsonencode({ top_p = 0.9, top_k = 40 })`)
 
 	resource.Test(t, resource.TestCase{
 		IsUnitTest:               true,
@@ -1014,6 +1088,12 @@ resource "coderd_agents_model" "sonnet" {
 				// apply". PlanOnly fails if the plan is non-empty.
 				Config:   cfg,
 				PlanOnly: true,
+			},
+			{
+				// The same settings in another encoding plan one update. The
+				// harness fails this step unless the plan after that apply is
+				// empty.
+				Config: cfgWith(`"{\"top_p\": 0.9, \"top_k\": 40}"`),
 			},
 		},
 	})
@@ -1070,6 +1150,7 @@ type testAccAgentsModelResourceConfig struct {
 	CompressionThreshold int
 	MaxOutputTokens      int
 	Temperature          string
+	Reasoning            string
 }
 
 func (c testAccAgentsModelResourceConfig) String(t *testing.T) string {
@@ -1094,6 +1175,7 @@ resource "coderd_agents_model" "sonnet" {
   model_config = jsonencode({
     max_output_tokens = {{.MaxOutputTokens}}
     temperature       = {{.Temperature}}
+    {{.Reasoning}}
   })
 }
 `
@@ -1115,14 +1197,7 @@ func TestAccAgentsModelResourceProviderTypeRederive(t *testing.T) {
 	client := integration.StartCoder(ctx, t, "agents_model_provider_type_acc", integration.UseLicense)
 	skipUnlessAgentsModelEndpoint(ctx, t, client)
 	anthropic := createAccAgentsModelAIProvider(ctx, t, client)
-	openai := createAccAgentsModelAIProviderOfType(ctx, t, client, codersdk.CreateAIProviderRequest{
-		Type:        codersdk.AIProviderTypeOpenAI,
-		Name:        "openai-agents-model-acc",
-		DisplayName: "OpenAI Agents Model Acceptance",
-		Enabled:     true,
-		BaseURL:     "https://api.openai.com",
-		APIKeys:     []string{"sk-test-primary-000000"},
-	})
+	openai := createAccAgentsModelOpenAIProvider(ctx, t, client)
 
 	cfg := func(providerID string, contextLimit int) string {
 		return fmt.Sprintf(`
@@ -1365,6 +1440,18 @@ func createAccAgentsModelAIProvider(ctx context.Context, t *testing.T, client *c
 		Enabled:     true,
 		BaseURL:     "https://api.anthropic.com",
 		APIKeys:     []string{"sk-ant-api03-test-primary"},
+	})
+}
+
+func createAccAgentsModelOpenAIProvider(ctx context.Context, t *testing.T, client *codersdk.Client) codersdk.AIProvider {
+	t.Helper()
+	return createAccAgentsModelAIProviderOfType(ctx, t, client, codersdk.CreateAIProviderRequest{
+		Type:        codersdk.AIProviderTypeOpenAI,
+		Name:        "openai-agents-model-acc",
+		DisplayName: "OpenAI Agents Model Acceptance",
+		Enabled:     true,
+		BaseURL:     "https://api.openai.com",
+		APIKeys:     []string{"sk-test-primary-000000"},
 	})
 }
 
