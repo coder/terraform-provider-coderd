@@ -22,8 +22,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
-	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
 
@@ -102,12 +102,8 @@ func (r *AIProviderResource) ModifyPlan(ctx context.Context, req resource.Modify
 	if req.Plan.Raw.IsNull() || req.Plan.Raw.Equal(req.State.Raw) {
 		return
 	}
-	config, settingsKnown, ok := readAIProviderConfig(ctx, req.Config, &resp.Diagnostics)
-	if !ok {
-		return
-	}
-	var plan AIProviderResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	config, settingsKnown := readAIProviderModel(ctx, req.Config, &resp.Diagnostics)
+	plan, _ := readAIProviderModel(ctx, req.Plan, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -390,8 +386,8 @@ func (r *AIProviderResource) Configure(ctx context.Context, req resource.Configu
 }
 
 func (r *AIProviderResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	data, settingsKnown, ok := readAIProviderConfig(ctx, req.Config, &resp.Diagnostics)
-	if !ok {
+	data, settingsKnown := readAIProviderModel(ctx, req.Config, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -407,7 +403,7 @@ func (r *AIProviderResource) ValidateConfig(ctx context.Context, req resource.Va
 		)
 	}
 
-	if data.Settings != nil && data.bedrock() == nil && data.claudePlatformAWS() == nil {
+	if settingsKnown && data.Settings != nil && data.bedrock() == nil && data.claudePlatformAWS() == nil {
 		// An empty settings = {} produces a null-vs-empty diff; reject it.
 		resp.Diagnostics.AddAttributeError(path.Root("settings"), "Invalid Settings", "`settings` must include a `bedrock` or `claude_platform_aws` block, or be omitted.")
 	}
@@ -420,29 +416,21 @@ func (r *AIProviderResource) ValidateConfig(ctx context.Context, req resource.Va
 	data.addSDKValidationErrors(validations, settingsKnown, &resp.Diagnostics)
 }
 
-// readAIProviderConfig decodes the configuration. ok is false while it cannot
-// be decoded: the pointer-based model can't hold an unknown settings variant
-// object (e.g. settings = { claude_platform_aws = var.x }). settingsKnown is
-// false while any value inside settings is unknown.
-func readAIProviderConfig(ctx context.Context, config tfsdk.Config, diags *diag.Diagnostics) (data AIProviderResourceModel, settingsKnown, ok bool) {
-	var settings types.Object
-	diags.Append(config.GetAttribute(ctx, path.Root("settings"), &settings)...)
-	if diags.HasError() || settings.IsUnknown() {
-		return data, false, false
+// readAIProviderModel decodes a configuration or a plan. The pointer-based
+// model can't hold an unknown settings object (e.g. settings =
+// { claude_platform_aws = var.x }), so an unknown one decodes as nil.
+// settingsKnown is false while any value inside settings is unknown.
+func readAIProviderModel(ctx context.Context, source interface {
+	Get(context.Context, any) diag.Diagnostics
+}, diags *diag.Diagnostics) (model AIProviderResourceModel, settingsKnown bool) {
+	var object types.Object
+	diags.Append(source.Get(ctx, &object)...)
+	if diags.HasError() {
+		return model, false
 	}
-	settingsKnown = true
-	for _, variant := range settings.Attributes() {
-		if variant.IsUnknown() {
-			return data, false, false
-		}
-		if object, ok := variant.(types.Object); ok {
-			for _, value := range object.Attributes() {
-				settingsKnown = settingsKnown && !value.IsUnknown()
-			}
-		}
-	}
-	diags.Append(config.Get(ctx, &data)...)
-	return data, settingsKnown, !diags.HasError()
+	diags.Append(object.As(ctx, &model, basetypes.ObjectAsOptions{UnhandledUnknownAsEmpty: true})...)
+	settings, err := object.Attributes()["settings"].ToTerraformValue(ctx)
+	return model, err == nil && settings.IsFullyKnown()
 }
 
 // addSDKValidationErrors reports codersdk validation errors on the attribute
@@ -460,15 +448,41 @@ func (m AIProviderResourceModel) addSDKValidationErrors(validations []codersdk.V
 	}
 	for _, validation := range validations {
 		attribute, _, _ := strings.Cut(validation.Field, ".")
-		attribute, _, _ = strings.Cut(attribute, "[")
-		if attribute == "api_keys" {
-			attribute = "api_key_wo"
-		}
 		if skip[attribute] || validation.Field == "settings.protocol" {
 			continue
 		}
-		diags.AddAttributeError(path.Root(attribute), "Invalid AI Provider Configuration", validation.Detail)
+		diags.AddAttributeError(m.sdkFieldPath(validation.Field), "Invalid AI Provider Configuration", validation.Detail)
 	}
+}
+
+// sdkFieldPath maps the field of a codersdk validation error to the attribute
+// the user sets. codersdk names a settings field without its variant, and a
+// write-only attribute without its suffix.
+func (m AIProviderResourceModel) sdkFieldPath(field string) path.Path {
+	attribute, name, _ := strings.Cut(field, ".")
+	attribute, _, _ = strings.Cut(attribute, "[")
+	switch {
+	case attribute == "api_keys":
+		return path.Root("api_key_wo")
+	case attribute != "settings":
+		return path.Root(attribute)
+	}
+	settings := path.Root("settings")
+	switch {
+	case m.claudePlatformAWS() != nil:
+		settings = settings.AtName("claude_platform_aws")
+	case m.bedrock() != nil:
+		settings = settings.AtName("bedrock")
+	default:
+		return settings
+	}
+	switch name {
+	case "":
+		return settings
+	case "access_key", "access_key_secret":
+		name += "_wo"
+	}
+	return settings.AtName(name)
 }
 
 func (r *AIProviderResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
