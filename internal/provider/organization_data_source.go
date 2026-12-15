@@ -79,9 +79,8 @@ This data source is only compatible with Coder version [2.13.0](https://github.c
 				Computed:            true,
 			},
 			"workspace_sharing": schema.StringAttribute{
-				MarkdownDescription: "Workspace sharing setting for the organization. " +
-					"Valid values are `everyone` and `none`.",
-				Computed: true,
+				MarkdownDescription: workspaceSharingDescription,
+				Computed:            true,
 			},
 
 			"members": schema.SetAttribute{
