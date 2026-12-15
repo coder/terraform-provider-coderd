@@ -355,6 +355,26 @@ func TestAIProviderResourceSchemaValidation(t *testing.T) {
 `,
 			wantError: `base_url must be an absolute URL`,
 		},
+		"invalid base url while settings are unknown": {
+			body: `resource "terraform_data" "claude_platform_aws" {
+  input = {
+    region       = "us-east-1"
+    workspace_id = "wrkspc_test"
+  }
+}
+
+resource "coderd_ai_provider" "test" {
+  type     = "anthropic"
+  name     = "claude-platform"
+  base_url = "not-a-url"
+
+  settings = {
+    claude_platform_aws = terraform_data.claude_platform_aws.output
+  }
+}
+`,
+			wantError: `base_url must be an absolute URL`,
+		},
 		"empty settings rejected for non-bedrock": {
 			body: `resource "coderd_ai_provider" "test" {
   type     = "openai"
@@ -716,6 +736,27 @@ resource "coderd_ai_provider" "test" {
 				}),
 			},
 		},
+		// Unlike a variable, this is still unknown when the plan is made.
+		"computed bedrock object": {
+			body: `resource "terraform_data" "bedrock" {
+  input = {
+    region           = "us-east-1"
+    model            = "anthropic.claude-3-5-sonnet-20241022-v2:0"
+    small_fast_model = "anthropic.claude-3-5-haiku-20241022-v1:0"
+  }
+}
+
+resource "coderd_ai_provider" "test" {
+  type     = "bedrock"
+  name     = "bedrock-test"
+  base_url = "https://example.com"
+
+  settings = {
+    bedrock = terraform_data.bedrock.output
+  }
+}
+`,
+		},
 		"claude platform object": {
 			body: `variable "claude_platform_aws" {
   type = object({
@@ -920,11 +961,12 @@ func TestAIProviderModifyPlanAPIKey(t *testing.T) {
 	prior := model(types.Int64Value(1), types.StringNull())
 
 	for _, tc := range []struct {
-		name         string
-		state        *AIProviderResourceModel
-		config       *AIProviderResourceModel
-		wantErrors   []string
-		wantWarnings []string
+		name            string
+		state           *AIProviderResourceModel
+		config          *AIProviderResourceModel
+		unknownSettings bool
+		wantErrors      []string
+		wantWarnings    []string
 	}{
 		{name: "version bumped without key", state: prior, config: model(types.Int64Value(2), types.StringNull()), wantErrors: []string{"Missing API Key"}},
 		{name: "version bumped with empty key", state: prior, config: model(types.Int64Value(2), types.StringValue("")), wantWarnings: []string{"Deleting Stored API Key"}},
@@ -933,12 +975,18 @@ func TestAIProviderModifyPlanAPIKey(t *testing.T) {
 		{name: "version unknown without key", state: prior, config: model(types.Int64Unknown(), types.StringNull())},
 		{name: "version bumped with unknown key", state: prior, config: model(types.Int64Value(2), types.StringUnknown())},
 		{name: "create with empty key", config: model(types.Int64Value(1), types.StringValue(""))},
+		{name: "version bumped without key, settings unknown", state: prior, config: model(types.Int64Value(2), types.StringNull()), unknownSettings: true, wantErrors: []string{"Missing API Key"}},
+		{name: "version bumped with empty key, settings unknown", state: prior, config: model(types.Int64Value(2), types.StringValue("")), unknownSettings: true, wantWarnings: []string{"Deleting Stored API Key"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Write-only values are null in the plan; ModifyPlan must read them from config.
 			planned := *tc.config
 			planned.APIKeyWO = types.StringNull()
 			req := aiProviderModifyPlanRequest(t, tc.config, &planned, tc.state)
+			if tc.unknownSettings {
+				req.Config.Raw = aiProviderUnknownSettingsVariant(t, req.Config.Raw)
+				req.Plan.Raw = aiProviderUnknownSettingsVariant(t, req.Plan.Raw)
+			}
 			resp := &fwresource.ModifyPlanResponse{Plan: req.Plan}
 			r.ModifyPlan(ctx, req, resp)
 
@@ -977,6 +1025,27 @@ func aiProviderModifyPlanRequest(t *testing.T, config, plan, state *AIProviderRe
 		Plan:   tfsdk.Plan{Schema: s, Raw: raw(plan)},
 		State:  tfsdk.State{Schema: s, Raw: raw(state)},
 	}
+}
+
+// aiProviderUnknownSettingsVariant returns raw with
+// settings.claude_platform_aws unknown, as Terraform plans a variant object
+// that refers to a value known only after apply.
+func aiProviderUnknownSettingsVariant(t *testing.T, raw tftypes.Value) tftypes.Value {
+	t.Helper()
+
+	settings := tftypes.NewAttributePath().WithAttributeName("settings")
+	out, err := tftypes.Transform(raw, func(p *tftypes.AttributePath, v tftypes.Value) (tftypes.Value, error) {
+		settingsType, ok := v.Type().(tftypes.Object)
+		if !ok || !p.Equal(settings) {
+			return v, nil
+		}
+		return tftypes.NewValue(settingsType, map[string]tftypes.Value{
+			"bedrock":             tftypes.NewValue(settingsType.AttributeTypes["bedrock"], nil),
+			"claude_platform_aws": tftypes.NewValue(settingsType.AttributeTypes["claude_platform_aws"], tftypes.UnknownValue),
+		}), nil
+	})
+	require.NoError(t, err)
+	return out
 }
 
 func TestAIProviderBedrockModelsLeftOut(t *testing.T) {
@@ -1063,6 +1132,79 @@ func TestAIProviderBedrockProtocolReportedOnce(t *testing.T) {
 	resp := &fwresource.ValidateConfigResponse{}
 	(&AIProviderResource{}).ValidateConfig(ctx, fwresource.ValidateConfigRequest{Config: req.Config}, resp)
 	require.Empty(t, resp.Diagnostics.Errors())
+}
+
+func TestAIProviderSDKErrorPaths(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	model := func(providerType string, settings *AIProviderSettingsModel) *AIProviderResourceModel {
+		return &AIProviderResourceModel{
+			Type: types.StringValue(providerType),
+			Name: types.StringValue("test"),
+			// Not a canonical Bedrock URL, so no region is derived from it.
+			BaseURL:  types.StringValue("https://bedrock-mantle.us-east-1.api.aws/anthropic"),
+			Settings: settings,
+		}
+	}
+	bedrock := func(settings AIProviderBedrockSettingsModel) *AIProviderResourceModel {
+		return model("bedrock", &AIProviderSettingsModel{Bedrock: &settings})
+	}
+	region, version := types.StringValue("us-east-1"), types.Int64Value(1)
+
+	for _, tc := range []struct {
+		name      string
+		config    *AIProviderResourceModel
+		wantPaths []string
+	}{
+		{
+			name:      "bedrock setting",
+			config:    bedrock(AIProviderBedrockSettingsModel{Region: region, RoleARN: types.StringValue("not-an-arn")}),
+			wantPaths: []string{"settings.bedrock.role_arn"},
+		},
+		{
+			name:      "bedrock region left out on mantle",
+			config:    bedrock(AIProviderBedrockSettingsModel{Protocol: types.StringValue("mantle")}),
+			wantPaths: []string{"settings.bedrock", "settings.bedrock.region"},
+		},
+		{
+			name:      "bedrock access key empty",
+			config:    bedrock(AIProviderBedrockSettingsModel{Region: region, AccessKeyWO: types.StringValue(""), AccessKeySecretWO: types.StringValue("secret"), CredentialsWOVersion: version}),
+			wantPaths: []string{"settings.bedrock.access_key_wo"},
+		},
+		{
+			name:      "bedrock secret empty",
+			config:    bedrock(AIProviderBedrockSettingsModel{Region: region, AccessKeyWO: types.StringValue("AKIATEST"), AccessKeySecretWO: types.StringValue(""), CredentialsWOVersion: version}),
+			wantPaths: []string{"settings.bedrock.access_key_secret_wo"},
+		},
+		{
+			name: "claude platform setting",
+			config: model("anthropic", &AIProviderSettingsModel{ClaudePlatformAWS: &AIProviderClaudePlatformAWSSettingsModel{
+				Region:      types.StringValue(""),
+				WorkspaceID: types.StringValue("wrkspc_test"),
+			}}),
+			wantPaths: []string{"settings.claude_platform_aws.region"},
+		},
+		{
+			name:      "bedrock without settings",
+			config:    model("bedrock", nil),
+			wantPaths: []string{"settings"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := aiProviderModifyPlanRequest(t, tc.config, tc.config, nil)
+			resp := &fwresource.ValidateConfigResponse{}
+			(&AIProviderResource{}).ValidateConfig(ctx, fwresource.ValidateConfigRequest{Config: req.Config}, resp)
+
+			var paths []string
+			for _, d := range resp.Diagnostics.Errors() {
+				withPath, ok := d.(diag.DiagnosticWithPath)
+				require.True(t, ok, d.Summary())
+				paths = append(paths, withPath.Path().String())
+			}
+			require.Equal(t, tc.wantPaths, paths)
+		})
+	}
 }
 
 func TestAIProviderModifyPlanBedrockCredentials(t *testing.T) {
