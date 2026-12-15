@@ -286,7 +286,7 @@ func TestAIProviderResourceSchemaValidation(t *testing.T) {
   }
 }
 `,
-			wantError: `Missing Bedrock Settings`,
+			wantError: `type=bedrock requires bedrock settings`,
 		},
 		"bedrock access key requires secret": {
 			body: `resource "coderd_ai_provider" "test" {
@@ -329,7 +329,7 @@ func TestAIProviderResourceSchemaValidation(t *testing.T) {
   api_key_wo_version = 1
 }
 `,
-			wantError: "must not be configured when `type` is `copilot`",
+			wantError: `(?s)api_key_wo\s+=.*type=copilot does not accept api_keys`,
 		},
 		"settings.bedrock rejected for anthropic": {
 			body: `resource "coderd_ai_provider" "test" {
@@ -353,7 +353,27 @@ func TestAIProviderResourceSchemaValidation(t *testing.T) {
   base_url = "not-a-url"
 }
 `,
-			wantError: `Invalid Base URL`,
+			wantError: `base_url must be an absolute URL`,
+		},
+		"invalid base url while settings are unknown": {
+			body: `resource "terraform_data" "claude_platform_aws" {
+  input = {
+    region       = "us-east-1"
+    workspace_id = "wrkspc_test"
+  }
+}
+
+resource "coderd_ai_provider" "test" {
+  type     = "anthropic"
+  name     = "claude-platform"
+  base_url = "not-a-url"
+
+  settings = {
+    claude_platform_aws = terraform_data.claude_platform_aws.output
+  }
+}
+`,
+			wantError: `base_url must be an absolute URL`,
 		},
 		"empty settings rejected for non-bedrock": {
 			body: `resource "coderd_ai_provider" "test" {
@@ -425,7 +445,7 @@ func TestAIProviderResourceSchemaValidation(t *testing.T) {
   }
 }
 `,
-			wantError: `Missing Bedrock Region`,
+			wantError: `region is required for the mantle protocol`,
 		},
 		"claude platform requires region": {
 			body: `resource "coderd_ai_provider" "test" {
@@ -558,7 +578,10 @@ resource "coderd_ai_provider" "test" {
   base_url = var.base_url
 
   settings = {
-    bedrock = {}
+    bedrock = {
+      model            = "anthropic.claude-3-5-sonnet-20241022-v2:0"
+      small_fast_model = "anthropic.claude-3-5-haiku-20241022-v1:0"
+    }
   }
 }
 `,
@@ -585,6 +608,8 @@ resource "coderd_ai_provider" "test" {
       access_key_wo          = var.access_key
       access_key_secret_wo   = var.secret
       credentials_wo_version = 1
+      model                  = "anthropic.claude-3-5-sonnet-20241022-v2:0"
+      small_fast_model       = "anthropic.claude-3-5-haiku-20241022-v1:0"
     }
   }
 }
@@ -606,7 +631,9 @@ resource "coderd_ai_provider" "test" {
 
   settings = {
     bedrock = {
-      region = var.region
+      region           = var.region
+      model            = "anthropic.claude-3-5-sonnet-20241022-v2:0"
+      small_fast_model = "anthropic.claude-3-5-haiku-20241022-v1:0"
     }
   }
 }
@@ -615,11 +642,51 @@ resource "coderd_ai_provider" "test" {
 				"region": config.StringVariable("us-east-1"),
 			},
 		},
+		"name": {
+			body: `variable "name" {
+  type = string
+}
+
+resource "coderd_ai_provider" "test" {
+  type     = "openai"
+  name     = var.name
+  base_url = "https://api.openai.com/v1"
+}
+`,
+			variables: config.Variables{
+				"name": config.StringVariable("openai-test"),
+			},
+		},
+		"type": {
+			body: `variable "type" {
+  type = string
+}
+
+resource "coderd_ai_provider" "test" {
+  type     = var.type
+  name     = "bedrock-test"
+  base_url = "https://example.com"
+
+  settings = {
+    bedrock = {
+      region           = "us-east-1"
+      model            = "anthropic.claude-3-5-sonnet-20241022-v2:0"
+      small_fast_model = "anthropic.claude-3-5-haiku-20241022-v1:0"
+    }
+  }
+}
+`,
+			variables: config.Variables{
+				"type": config.StringVariable("bedrock"),
+			},
+		},
 		"settings object": {
 			body: `variable "settings" {
   type = object({
     bedrock = object({
-      region = optional(string)
+      region           = optional(string)
+      model            = optional(string)
+      small_fast_model = optional(string)
     })
   })
 }
@@ -635,7 +702,9 @@ resource "coderd_ai_provider" "test" {
 			variables: config.Variables{
 				"settings": config.ObjectVariable(map[string]config.Variable{
 					"bedrock": config.ObjectVariable(map[string]config.Variable{
-						"region": config.StringVariable("us-east-1"),
+						"region":           config.StringVariable("us-east-1"),
+						"model":            config.StringVariable("anthropic.claude-3-5-sonnet-20241022-v2:0"),
+						"small_fast_model": config.StringVariable("anthropic.claude-3-5-haiku-20241022-v1:0"),
 					}),
 				}),
 			},
@@ -643,7 +712,9 @@ resource "coderd_ai_provider" "test" {
 		"bedrock object": {
 			body: `variable "bedrock" {
   type = object({
-    region = optional(string)
+    region           = optional(string)
+    model            = optional(string)
+    small_fast_model = optional(string)
   })
 }
 
@@ -659,9 +730,32 @@ resource "coderd_ai_provider" "test" {
 `,
 			variables: config.Variables{
 				"bedrock": config.ObjectVariable(map[string]config.Variable{
-					"region": config.StringVariable("us-east-1"),
+					"region":           config.StringVariable("us-east-1"),
+					"model":            config.StringVariable("anthropic.claude-3-5-sonnet-20241022-v2:0"),
+					"small_fast_model": config.StringVariable("anthropic.claude-3-5-haiku-20241022-v1:0"),
 				}),
 			},
+		},
+		// Unlike a variable, this is still unknown when the plan is made.
+		"computed bedrock object": {
+			body: `resource "terraform_data" "bedrock" {
+  input = {
+    region           = "us-east-1"
+    model            = "anthropic.claude-3-5-sonnet-20241022-v2:0"
+    small_fast_model = "anthropic.claude-3-5-haiku-20241022-v1:0"
+  }
+}
+
+resource "coderd_ai_provider" "test" {
+  type     = "bedrock"
+  name     = "bedrock-test"
+  base_url = "https://example.com"
+
+  settings = {
+    bedrock = terraform_data.bedrock.output
+  }
+}
+`,
 		},
 		"claude platform object": {
 			body: `variable "claude_platform_aws" {
@@ -797,76 +891,6 @@ func TestAIProviderCreateRequestBedrockMantleProtocol(t *testing.T) {
 	require.Equal(t, codersdk.AIProviderBedrockProtocolMantle, req.Settings.Bedrock.Protocol, "mantle must be sent to the Coder API")
 }
 
-func TestAIProviderUpdateRejectsDroppingBedrockSettings(t *testing.T) {
-	t.Parallel()
-
-	state := AIProviderResourceModel{
-		Type:        types.StringValue(string(codersdk.AIProviderTypeBedrock)),
-		DisplayName: types.StringValue("AWS Bedrock"),
-		Enabled:     types.BoolValue(true),
-		BaseURL:     types.StringValue("https://bedrock-runtime.us-east-1.amazonaws.com"),
-		Settings: &AIProviderSettingsModel{Bedrock: &AIProviderBedrockSettingsModel{
-			Region: types.StringValue("us-east-1"),
-		}},
-	}
-	plan := state
-	plan.Settings = nil
-
-	var diags diag.Diagnostics
-	patch := plan.updateRequest(state, plan, &diags)
-	require.False(t, diags.HasError(), diags.Errors())
-	require.Nil(t, patch.Settings)
-
-	plan.validateEffectiveUpdateState(state, plan, &diags)
-	require.True(t, diags.HasError())
-	require.Contains(t, diags.Errors()[0].Summary(), "Missing Bedrock Settings")
-}
-
-func TestAIProviderUpdateRejectsClearingOnlyBedrockCredentials(t *testing.T) {
-	t.Parallel()
-
-	state := AIProviderResourceModel{
-		Type:    types.StringValue(string(codersdk.AIProviderTypeBedrock)),
-		Enabled: types.BoolValue(true),
-		BaseURL: types.StringValue("https://example.com"),
-		Settings: &AIProviderSettingsModel{Bedrock: &AIProviderBedrockSettingsModel{
-			Region:               types.StringNull(),
-			CredentialsWOVersion: types.Int64Value(1),
-		}},
-	}
-	plan := AIProviderResourceModel{
-		Type:    state.Type,
-		Enabled: state.Enabled,
-		BaseURL: state.BaseURL,
-		Settings: &AIProviderSettingsModel{Bedrock: &AIProviderBedrockSettingsModel{
-			Region:               types.StringNull(),
-			CredentialsWOVersion: types.Int64Value(2),
-		}},
-	}
-	config := AIProviderResourceModel{
-		Type:    plan.Type,
-		Enabled: plan.Enabled,
-		BaseURL: plan.BaseURL,
-		Settings: &AIProviderSettingsModel{Bedrock: &AIProviderBedrockSettingsModel{
-			Region:               types.StringNull(),
-			AccessKeyWO:          types.StringValue(""),
-			AccessKeySecretWO:    types.StringValue(""),
-			CredentialsWOVersion: types.Int64Value(2),
-		}},
-	}
-
-	var diags diag.Diagnostics
-	patch := plan.updateRequest(state, config, &diags)
-	require.False(t, diags.HasError(), diags.Errors())
-	require.NotNil(t, patch.Settings)
-	require.NotNil(t, patch.Settings.Bedrock)
-	require.False(t, patch.Settings.Bedrock.IsConfigured())
-
-	plan.validateEffectiveUpdateState(state, config, &diags)
-	require.True(t, diags.HasError())
-	require.Contains(t, diags.Errors()[0].Summary(), "Missing Bedrock Settings")
-}
-
 func TestAIProviderUpdateRequestAPIKeyRotation(t *testing.T) {
 	t.Parallel()
 
@@ -925,48 +949,46 @@ func TestAIProviderModifyPlanAPIKey(t *testing.T) {
 
 	ctx := t.Context()
 	r := &AIProviderResource{}
-	schemaResp := &fwresource.SchemaResponse{}
-	r.Schema(ctx, fwresource.SchemaRequest{}, schemaResp)
-	require.Empty(t, schemaResp.Diagnostics)
-	s := schemaResp.Schema
-
-	raw := func(t *testing.T, m *AIProviderResourceModel) tftypes.Value {
-		state := tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}
-		if m != nil {
-			require.Empty(t, state.Set(ctx, m))
-		}
-		return state.Raw
-	}
 	model := func(version types.Int64, key types.String) *AIProviderResourceModel {
-		return &AIProviderResourceModel{APIKeyWOVersion: version, APIKeyWO: key}
+		return &AIProviderResourceModel{
+			Type:            types.StringValue("openai"),
+			Name:            types.StringValue("openai"),
+			BaseURL:         types.StringValue("https://api.openai.com/v1"),
+			APIKeyWOVersion: version,
+			APIKeyWO:        key,
+		}
 	}
 	prior := model(types.Int64Value(1), types.StringNull())
 
 	for _, tc := range []struct {
-		name         string
-		state        *AIProviderResourceModel
-		config       *AIProviderResourceModel
-		wantErrors   []string
-		wantWarnings []string
+		name            string
+		state           *AIProviderResourceModel
+		config          *AIProviderResourceModel
+		unknownSettings bool
+		wantErrors      []string
+		wantWarnings    []string
 	}{
 		{name: "version bumped without key", state: prior, config: model(types.Int64Value(2), types.StringNull()), wantErrors: []string{"Missing API Key"}},
 		{name: "version bumped with empty key", state: prior, config: model(types.Int64Value(2), types.StringValue("")), wantWarnings: []string{"Deleting Stored API Key"}},
 		{name: "version bumped with key", state: prior, config: model(types.Int64Value(2), types.StringValue("sk-rotated"))},
 		{name: "version unchanged without key", state: prior, config: model(types.Int64Value(1), types.StringNull())},
 		{name: "version unknown without key", state: prior, config: model(types.Int64Unknown(), types.StringNull())},
+		{name: "version bumped with unknown key", state: prior, config: model(types.Int64Value(2), types.StringUnknown())},
 		{name: "create with empty key", config: model(types.Int64Value(1), types.StringValue(""))},
+		{name: "version bumped without key, settings unknown", state: prior, config: model(types.Int64Value(2), types.StringNull()), unknownSettings: true, wantErrors: []string{"Missing API Key"}},
+		{name: "version bumped with empty key, settings unknown", state: prior, config: model(types.Int64Value(2), types.StringValue("")), unknownSettings: true, wantWarnings: []string{"Deleting Stored API Key"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Write-only values are null in the plan; ModifyPlan must read them from config.
 			planned := *tc.config
 			planned.APIKeyWO = types.StringNull()
-			plan := tfsdk.Plan{Schema: s, Raw: raw(t, &planned)}
-			resp := &fwresource.ModifyPlanResponse{Plan: plan}
-			r.ModifyPlan(ctx, fwresource.ModifyPlanRequest{
-				Config: tfsdk.Config{Schema: s, Raw: raw(t, tc.config)},
-				Plan:   plan,
-				State:  tfsdk.State{Schema: s, Raw: raw(t, tc.state)},
-			}, resp)
+			req := aiProviderModifyPlanRequest(t, tc.config, &planned, tc.state)
+			if tc.unknownSettings {
+				req.Config.Raw = aiProviderUnknownSettingsVariant(t, req.Config.Raw)
+				req.Plan.Raw = aiProviderUnknownSettingsVariant(t, req.Plan.Raw)
+			}
+			resp := &fwresource.ModifyPlanResponse{Plan: req.Plan}
+			r.ModifyPlan(ctx, req, resp)
 
 			var errs, warnings []string
 			for _, d := range resp.Diagnostics.Errors() {
@@ -981,34 +1003,255 @@ func TestAIProviderModifyPlanAPIKey(t *testing.T) {
 	}
 }
 
-func TestAIProviderUpdateRejectsBedrockCredentialBumpWithoutCredentials(t *testing.T) {
+// aiProviderModifyPlanRequest builds a ModifyPlan request from models. A nil
+// state is a create.
+func aiProviderModifyPlanRequest(t *testing.T, config, plan, state *AIProviderResourceModel) fwresource.ModifyPlanRequest {
+	t.Helper()
+
+	ctx := t.Context()
+	schemaResp := &fwresource.SchemaResponse{}
+	(&AIProviderResource{}).Schema(ctx, fwresource.SchemaRequest{}, schemaResp)
+	require.Empty(t, schemaResp.Diagnostics)
+	s := schemaResp.Schema
+	raw := func(m *AIProviderResourceModel) tftypes.Value {
+		state := tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}
+		if m != nil {
+			require.Empty(t, state.Set(ctx, m))
+		}
+		return state.Raw
+	}
+	return fwresource.ModifyPlanRequest{
+		Config: tfsdk.Config{Schema: s, Raw: raw(config)},
+		Plan:   tfsdk.Plan{Schema: s, Raw: raw(plan)},
+		State:  tfsdk.State{Schema: s, Raw: raw(state)},
+	}
+}
+
+// aiProviderUnknownSettingsVariant returns raw with
+// settings.claude_platform_aws unknown, as Terraform plans a variant object
+// that refers to a value known only after apply.
+func aiProviderUnknownSettingsVariant(t *testing.T, raw tftypes.Value) tftypes.Value {
+	t.Helper()
+
+	settings := tftypes.NewAttributePath().WithAttributeName("settings")
+	out, err := tftypes.Transform(raw, func(p *tftypes.AttributePath, v tftypes.Value) (tftypes.Value, error) {
+		settingsType, ok := v.Type().(tftypes.Object)
+		if !ok || !p.Equal(settings) {
+			return v, nil
+		}
+		return tftypes.NewValue(settingsType, map[string]tftypes.Value{
+			"bedrock":             tftypes.NewValue(settingsType.AttributeTypes["bedrock"], nil),
+			"claude_platform_aws": tftypes.NewValue(settingsType.AttributeTypes["claude_platform_aws"], tftypes.UnknownValue),
+		}), nil
+	})
+	require.NoError(t, err)
+	return out
+}
+
+func TestAIProviderBedrockModelsLeftOut(t *testing.T) {
 	t.Parallel()
 
-	state := AIProviderResourceModel{
-		Type:    types.StringValue(string(codersdk.AIProviderTypeBedrock)),
-		Enabled: types.BoolValue(true),
+	ctx := t.Context()
+	r := &AIProviderResource{}
+	bedrock := func(displayName string, protocol, model types.String) *AIProviderResourceModel {
+		return &AIProviderResourceModel{
+			Type:        types.StringValue("bedrock"),
+			Name:        types.StringValue("bedrock"),
+			DisplayName: types.StringValue(displayName),
+			BaseURL:     types.StringValue("https://bedrock-runtime.us-east-1.amazonaws.com"),
+			Settings: &AIProviderSettingsModel{Bedrock: &AIProviderBedrockSettingsModel{
+				Region:         types.StringValue("us-east-1"),
+				Protocol:       protocol,
+				Model:          model,
+				SmallFastModel: model,
+			}},
+		}
+	}
+	none, mantle, stored := types.StringNull(), types.StringValue("mantle"), types.StringValue("stored-model")
+	bothMissing := []string{
+		"model is required for the invoke-model protocol",
+		"small_fast_model is required for the invoke-model protocol",
+	}
+
+	for _, tc := range []struct {
+		name   string
+		state  *AIProviderResourceModel
+		config *AIProviderResourceModel
+		// plan is the config when nil. Terraform plans a model the config
+		// leaves out as the stored one.
+		plan       *AIProviderResourceModel
+		wantErrors []string
+	}{
+		{name: "create", config: bedrock("A", none, none), wantErrors: bothMissing},
+		{name: "create on mantle", config: bedrock("A", mantle, none)},
+		{name: "existing provider", state: bedrock("A", none, stored), config: bedrock("B", none, none), plan: bedrock("B", none, stored)},
+		{name: "mantle switched to invoke-model", state: bedrock("A", mantle, none), config: bedrock("A", none, none), wantErrors: bothMissing},
+		{name: "no stored models, nothing changes", state: bedrock("A", none, none), config: bedrock("A", none, none)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := tc.plan
+			if plan == nil {
+				plan = tc.config
+			}
+			req := aiProviderModifyPlanRequest(t, tc.config, plan, tc.state)
+
+			// Validation cannot tell a create from an existing provider, so
+			// only the plan may report the models.
+			validated := &fwresource.ValidateConfigResponse{}
+			r.ValidateConfig(ctx, fwresource.ValidateConfigRequest{Config: req.Config}, validated)
+			require.Empty(t, validated.Diagnostics.Errors())
+
+			resp := &fwresource.ModifyPlanResponse{Plan: req.Plan}
+			r.ModifyPlan(ctx, req, resp)
+			var errs []string
+			for _, d := range resp.Diagnostics.Errors() {
+				errs = append(errs, d.Detail())
+			}
+			require.Equal(t, tc.wantErrors, errs)
+		})
+	}
+}
+
+func TestAIProviderBedrockProtocolReportedOnce(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	config := &AIProviderResourceModel{
+		Type:    types.StringValue("bedrock"),
+		Name:    types.StringValue("bedrock"),
 		BaseURL: types.StringValue("https://bedrock-runtime.us-east-1.amazonaws.com"),
 		Settings: &AIProviderSettingsModel{Bedrock: &AIProviderBedrockSettingsModel{
-			Region:               types.StringValue("us-east-1"),
-			CredentialsWOVersion: types.Int64Value(1),
+			Region:   types.StringValue("us-east-1"),
+			Protocol: types.StringValue("bogus"),
 		}},
 	}
-	// config bumps the credential version but omits the write-only credentials.
-	plan := AIProviderResourceModel{
-		Type:    state.Type,
-		Enabled: state.Enabled,
-		BaseURL: state.BaseURL,
-		Settings: &AIProviderSettingsModel{Bedrock: &AIProviderBedrockSettingsModel{
-			Region:               types.StringValue("us-east-1"),
-			CredentialsWOVersion: types.Int64Value(2),
-		}},
-	}
-	config := plan
+	req := aiProviderModifyPlanRequest(t, config, config, nil)
 
-	var diags diag.Diagnostics
-	_ = plan.updateRequest(state, config, &diags)
-	require.True(t, diags.HasError())
-	require.Contains(t, diags.Errors()[0].Summary(), "Missing Bedrock Credentials")
+	// The schema validator on protocol reports the value, so the resource
+	// must not report it a second time.
+	resp := &fwresource.ValidateConfigResponse{}
+	(&AIProviderResource{}).ValidateConfig(ctx, fwresource.ValidateConfigRequest{Config: req.Config}, resp)
+	require.Empty(t, resp.Diagnostics.Errors())
+}
+
+func TestAIProviderSDKErrorPaths(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	model := func(providerType string, settings *AIProviderSettingsModel) *AIProviderResourceModel {
+		return &AIProviderResourceModel{
+			Type: types.StringValue(providerType),
+			Name: types.StringValue("test"),
+			// Not a canonical Bedrock URL, so no region is derived from it.
+			BaseURL:  types.StringValue("https://bedrock-mantle.us-east-1.api.aws/anthropic"),
+			Settings: settings,
+		}
+	}
+	bedrock := func(settings AIProviderBedrockSettingsModel) *AIProviderResourceModel {
+		return model("bedrock", &AIProviderSettingsModel{Bedrock: &settings})
+	}
+	region, version := types.StringValue("us-east-1"), types.Int64Value(1)
+
+	for _, tc := range []struct {
+		name      string
+		config    *AIProviderResourceModel
+		wantPaths []string
+	}{
+		{
+			name:      "bedrock setting",
+			config:    bedrock(AIProviderBedrockSettingsModel{Region: region, RoleARN: types.StringValue("not-an-arn")}),
+			wantPaths: []string{"settings.bedrock.role_arn"},
+		},
+		{
+			name:      "bedrock region left out on mantle",
+			config:    bedrock(AIProviderBedrockSettingsModel{Protocol: types.StringValue("mantle")}),
+			wantPaths: []string{"settings.bedrock", "settings.bedrock.region"},
+		},
+		{
+			name:      "bedrock access key empty",
+			config:    bedrock(AIProviderBedrockSettingsModel{Region: region, AccessKeyWO: types.StringValue(""), AccessKeySecretWO: types.StringValue("secret"), CredentialsWOVersion: version}),
+			wantPaths: []string{"settings.bedrock.access_key_wo"},
+		},
+		{
+			name:      "bedrock secret empty",
+			config:    bedrock(AIProviderBedrockSettingsModel{Region: region, AccessKeyWO: types.StringValue("AKIATEST"), AccessKeySecretWO: types.StringValue(""), CredentialsWOVersion: version}),
+			wantPaths: []string{"settings.bedrock.access_key_secret_wo"},
+		},
+		{
+			name: "claude platform setting",
+			config: model("anthropic", &AIProviderSettingsModel{ClaudePlatformAWS: &AIProviderClaudePlatformAWSSettingsModel{
+				Region:      types.StringValue(""),
+				WorkspaceID: types.StringValue("wrkspc_test"),
+			}}),
+			wantPaths: []string{"settings.claude_platform_aws.region"},
+		},
+		{
+			name:      "bedrock without settings",
+			config:    model("bedrock", nil),
+			wantPaths: []string{"settings"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := aiProviderModifyPlanRequest(t, tc.config, tc.config, nil)
+			resp := &fwresource.ValidateConfigResponse{}
+			(&AIProviderResource{}).ValidateConfig(ctx, fwresource.ValidateConfigRequest{Config: req.Config}, resp)
+
+			var paths []string
+			for _, d := range resp.Diagnostics.Errors() {
+				withPath, ok := d.(diag.DiagnosticWithPath)
+				require.True(t, ok, d.Summary())
+				paths = append(paths, withPath.Path().String())
+			}
+			require.Equal(t, tc.wantPaths, paths)
+		})
+	}
+}
+
+func TestAIProviderModifyPlanBedrockCredentials(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	r := &AIProviderResource{}
+	model := func(version types.Int64, credential types.String) *AIProviderResourceModel {
+		return &AIProviderResourceModel{
+			Type:    types.StringValue("bedrock"),
+			Name:    types.StringValue("bedrock"),
+			BaseURL: types.StringValue("https://bedrock-runtime.us-east-1.amazonaws.com"),
+			Settings: &AIProviderSettingsModel{Bedrock: &AIProviderBedrockSettingsModel{
+				Region:               types.StringValue("us-east-1"),
+				Model:                types.StringValue("model"),
+				SmallFastModel:       types.StringValue("small-fast-model"),
+				AccessKeyWO:          credential,
+				AccessKeySecretWO:    credential,
+				CredentialsWOVersion: version,
+			}},
+		}
+	}
+	prior := model(types.Int64Value(1), types.StringNull())
+
+	for _, tc := range []struct {
+		name       string
+		version    types.Int64
+		credential types.String
+		wantErrors []string
+	}{
+		{name: "version bumped without credentials", version: types.Int64Value(2), credential: types.StringNull(), wantErrors: []string{"Missing Bedrock Credentials"}},
+		{name: "version bumped with unknown credentials", version: types.Int64Value(2), credential: types.StringUnknown()},
+		{name: "version unknown without credentials", version: types.Int64Unknown(), credential: types.StringNull()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Write-only values are null in the plan.
+			req := aiProviderModifyPlanRequest(t, model(tc.version, tc.credential), model(tc.version, types.StringNull()), prior)
+			resp := &fwresource.ModifyPlanResponse{Plan: req.Plan}
+			r.ModifyPlan(ctx, req, resp)
+
+			var errs []string
+			for _, d := range resp.Diagnostics.Errors() {
+				errs = append(errs, d.Summary())
+			}
+			require.Equal(t, tc.wantErrors, errs)
+		})
+	}
 }
 
 func TestAIProviderUpdateRotatesBedrockCredentials(t *testing.T) {
@@ -1087,9 +1330,6 @@ func TestAIProviderUpdatePreservesBedrockCredentialsWhenVersionRemoved(t *testin
 	// Credentials are preserved server-side: no credential pointers are sent.
 	require.Nil(t, patch.Settings.Bedrock.AccessKey)
 	require.Nil(t, patch.Settings.Bedrock.AccessKeySecret)
-
-	plan.validateEffectiveUpdateState(state, config, &diags)
-	require.False(t, diags.HasError(), diags.Errors())
 }
 
 // aiProviderPlanWithRoleARN builds a plan with only settings.bedrock.role_arn set.

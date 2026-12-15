@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/coder/coder/v2/codersdk"
@@ -22,6 +23,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
 
@@ -96,23 +98,30 @@ func (r *AIProviderResource) ModifyPlan(ctx context.Context, req resource.Modify
 		"Experimental Resource",
 		"coderd_ai_provider is experimental. Changes are expected, and it is not recommended for production use.",
 	)
-	if req.State.Raw.IsNull() {
+	// A destroy and a plan that changes nothing send no request.
+	if req.Plan.Raw.IsNull() || req.Plan.Raw.Equal(req.State.Raw) {
+		return
+	}
+	config, settingsKnown := readAIProviderModel(ctx, req.Config, &resp.Diagnostics)
+	plan, _ := readAIProviderModel(ctx, req.Plan, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	var version, priorVersion types.Int64
-	var key types.String
-	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("api_key_wo_version"), &version)...)
-	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("api_key_wo_version"), &priorVersion)...)
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("api_key_wo"), &key)...)
-	if resp.Diagnostics.HasError() || version.IsNull() || version.IsUnknown() || version.Equal(priorVersion) || key.IsUnknown() {
+	// Build the request the apply will send and report what would refuse it.
+	if req.State.Raw.IsNull() {
+		createReq := plan.createRequest(config, &resp.Diagnostics)
+		config.addSDKValidationErrors(createReq.Validate(), settingsKnown, &resp.Diagnostics)
 		return
 	}
-	if key.IsNull() {
-		addMissingAPIKeyError(&resp.Diagnostics)
+	var state AIProviderResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
-	if key.ValueString() == "" {
+	patch := plan.updateRequest(state, config, &resp.Diagnostics)
+	config.addSDKValidationErrors(patch.Validate(), settingsKnown, &resp.Diagnostics)
+	if patch.APIKeys != nil && len(*patch.APIKeys) == 0 {
 		resp.Diagnostics.AddAttributeWarning(
 			path.Root("api_key_wo"),
 			"Deleting Stored API Key",
@@ -377,43 +386,14 @@ func (r *AIProviderResource) Configure(ctx context.Context, req resource.Configu
 }
 
 func (r *AIProviderResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	// The pointer-based model can't decode an unknown settings variant object
-	// (e.g. settings = { claude_platform_aws = var.x }), so defer validation
-	// until those are known.
-	var settings types.Object
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("settings"), &settings)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if settings.IsUnknown() {
-		return
-	}
-	for _, value := range settings.Attributes() {
-		if value.IsUnknown() {
-			return
-		}
-	}
-
-	var data AIProviderResourceModel
-	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)
+	data, settingsKnown := readAIProviderModel(ctx, req.Config, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	baseURL := ""
-	baseURLKnown := !data.BaseURL.IsUnknown()
-	if baseURLKnown {
-		baseURL = data.BaseURL.ValueString()
-		validateAIProviderBaseURL(resp.Diagnostics.AddAttributeError, path.Root("base_url"), baseURL)
-	}
-
-	if data.Type.IsUnknown() {
-		return
-	}
 	providerType := codersdk.AIProviderType(data.Type.ValueString())
-
 	isOpenAILike := providerType == codersdk.AIProviderTypeOpenAI || providerType == codersdk.AIProviderTypeOpenAICompat
-	if parsed, err := url.Parse(strings.TrimSpace(baseURL)); baseURLKnown && isOpenAILike && err == nil && strings.Trim(parsed.Path, "/") == "" {
+	if parsed, err := url.Parse(strings.TrimSpace(data.BaseURL.ValueString())); !data.BaseURL.IsUnknown() && isOpenAILike && err == nil && strings.Trim(parsed.Path, "/") == "" {
 		resp.Diagnostics.AddAttributeWarning(
 			path.Root("base_url"),
 			"Base URL May Be Missing API Version",
@@ -423,55 +403,86 @@ func (r *AIProviderResource) ValidateConfig(ctx context.Context, req resource.Va
 		)
 	}
 
-	if !data.APIKeyWO.IsNull() && !data.APIKeyWO.IsUnknown() && (providerType == codersdk.AIProviderTypeBedrock || providerType == codersdk.AIProviderTypeCopilot) {
-		resp.Diagnostics.AddAttributeError(path.Root("api_key_wo"), "Invalid Attribute Combination", fmt.Sprintf("`api_key_wo` must not be configured when `type` is `%s`.", providerType))
+	if settingsKnown && data.Settings != nil && data.bedrock() == nil && data.claudePlatformAWS() == nil {
+		// An empty settings = {} produces a null-vs-empty diff; reject it.
+		resp.Diagnostics.AddAttributeError(path.Root("settings"), "Invalid Settings", "`settings` must include a `bedrock` or `claude_platform_aws` block, or be omitted.")
 	}
 
-	bedrock := data.bedrock()
-	claudePlatformAWS := data.claudePlatformAWS()
-	if bedrock == nil && claudePlatformAWS == nil {
-		switch {
-		case providerType == codersdk.AIProviderTypeBedrock:
-			resp.Diagnostics.AddAttributeError(path.Root("settings"), "Missing Bedrock Settings", "`type = \"bedrock\"` requires `settings.bedrock` with at least `region` or write-only AWS credentials.")
-		case data.Settings != nil:
-			// An empty settings = {} produces a null-vs-empty diff; reject it.
-			resp.Diagnostics.AddAttributeError(path.Root("settings"), "Invalid Settings", "`settings` must include a `bedrock` or `claude_platform_aws` block, or be omitted.")
-		}
-		return
-	}
+	// The Bedrock models are Computed: an existing provider keeps a stored model
+	// the configuration leaves out, so only the plan can tell if one is missing.
+	validations := slices.DeleteFunc(data.createRequest(data, &resp.Diagnostics).Validate(), func(v codersdk.ValidationError) bool {
+		return v.Field == "settings.model" || v.Field == "settings.small_fast_model"
+	})
+	data.addSDKValidationErrors(validations, settingsKnown, &resp.Diagnostics)
+}
 
-	if validations := data.sdkSettings(data, false, &resp.Diagnostics).ValidateForType(providerType); len(validations) > 0 {
-		for _, validation := range validations {
-			resp.Diagnostics.AddAttributeError(path.Root("settings"), "Invalid Attribute Combination", validation.Detail)
+// readAIProviderModel decodes a configuration or a plan. The pointer-based
+// model can't hold an unknown settings object (e.g. settings =
+// { claude_platform_aws = var.x }), so an unknown one decodes as nil.
+// settingsKnown is false while any value inside settings is unknown.
+func readAIProviderModel(ctx context.Context, source interface {
+	Get(context.Context, any) diag.Diagnostics
+}, diags *diag.Diagnostics) (model AIProviderResourceModel, settingsKnown bool) {
+	var object types.Object
+	diags.Append(source.Get(ctx, &object)...)
+	if diags.HasError() {
+		return model, false
+	}
+	diags.Append(object.As(ctx, &model, basetypes.ObjectAsOptions{UnhandledUnknownAsEmpty: true})...)
+	settings, err := object.Attributes()["settings"].ToTerraformValue(ctx)
+	return model, err == nil && settings.IsFullyKnown()
+}
+
+// addSDKValidationErrors reports codersdk validation errors on the attribute
+// each belongs to.
+func (m AIProviderResourceModel) addSDKValidationErrors(validations []codersdk.ValidationError, settingsKnown bool, diags *diag.Diagnostics) {
+	// Skip type, name and the Bedrock protocol, which their schema validators
+	// report, and any rule that reads a value Terraform does not know yet;
+	// Terraform validates again once the value is known. Settings rules also
+	// read type, and the Bedrock region can come from base_url.
+	skip := map[string]bool{
+		"type":     true,
+		"name":     true,
+		"base_url": m.BaseURL.IsUnknown(),
+		"settings": !settingsKnown || m.Type.IsUnknown() || m.BaseURL.IsUnknown(),
+	}
+	for _, validation := range validations {
+		attribute, _, _ := strings.Cut(validation.Field, ".")
+		if skip[attribute] || validation.Field == "settings.protocol" {
+			continue
 		}
-		return
+		diags.AddAttributeError(m.sdkFieldPath(validation.Field), "Invalid AI Provider Configuration", validation.Detail)
 	}
-	if claudePlatformAWS != nil {
-		// ConflictsWith reports the combination with bedrock.
-		return
+}
+
+// sdkFieldPath maps the field of a codersdk validation error to the attribute
+// the user sets. codersdk names a settings field without its variant, and a
+// write-only attribute without its suffix.
+func (m AIProviderResourceModel) sdkFieldPath(field string) path.Path {
+	attribute, name, _ := strings.Cut(field, ".")
+	attribute, _, _ = strings.Cut(attribute, "[")
+	switch {
+	case attribute == "api_keys":
+		return path.Root("api_key_wo")
+	case attribute != "settings":
+		return path.Root(attribute)
 	}
-	if !baseURLKnown || bedrock.Region.IsUnknown() || bedrock.RoleARN.IsUnknown() || bedrock.AccessKeyWO.IsUnknown() || bedrock.AccessKeySecretWO.IsUnknown() || bedrock.Protocol.IsUnknown() {
-		return
+	settings := path.Root("settings")
+	switch {
+	case m.claudePlatformAWS() != nil:
+		settings = settings.AtName("claude_platform_aws")
+	case m.bedrock() != nil:
+		settings = settings.AtName("bedrock")
+	default:
+		return settings
 	}
-	sdkSettings := codersdk.AIProviderBedrockSettings{
-		Region:          bedrockRegion(baseURL, bedrock.Region, bedrock.Region),
-		Model:           bedrock.Model.ValueString(),
-		SmallFastModel:  bedrock.SmallFastModel.ValueString(),
-		RoleARN:         bedrock.RoleARN.ValueString(),
-		AccessKey:       stringPtrOrNil(bedrock.AccessKeyWO),
-		AccessKeySecret: stringPtrOrNil(bedrock.AccessKeySecretWO),
-		Protocol:        bedrockProtocol(bedrock.Protocol),
+	switch name {
+	case "":
+		return settings
+	case "access_key", "access_key_secret":
+		name += "_wo"
 	}
-	if !sdkSettings.IsConfigured() {
-		resp.Diagnostics.AddAttributeError(path.Root("settings").AtName("bedrock"), "Missing Bedrock Settings", "`type = \"bedrock\"` requires Bedrock settings sufficient for the Coder API: set `region` or write-only AWS credentials.")
-	}
-	if sdkSettings.Protocol == codersdk.AIProviderBedrockProtocolMantle && sdkSettings.Region == "" {
-		resp.Diagnostics.AddAttributeError(
-			path.Root("settings").AtName("bedrock").AtName("region"),
-			"Missing Bedrock Region",
-			"`protocol = \"mantle\"` signs requests with AWS SigV4, which requires `region`. The Mantle base URL is not a canonical Bedrock runtime URL, so the region is not derived from `base_url`; set `region` explicitly.",
-		)
-	}
+	return settings.AtName(name)
 }
 
 func (r *AIProviderResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -544,10 +555,6 @@ func (r *AIProviderResource) Update(ctx context.Context, req resource.UpdateRequ
 	}
 
 	patch := plan.updateRequest(state, config, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	plan.validateEffectiveUpdateState(state, config, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -654,11 +661,10 @@ func (m AIProviderResourceModel) updateRequest(state, config AIProviderResourceM
 
 	// Rotate the API key only when its version changes to a concrete value. A
 	// null version preserves the stored key rather than clearing it; an empty
-	// key deletes it.
-	if !m.APIKeyWOVersion.IsNull() && !m.APIKeyWOVersion.Equal(state.APIKeyWOVersion) {
+	// key deletes it. While planning, the version or the key can be unknown.
+	if !m.APIKeyWOVersion.IsNull() && !m.APIKeyWOVersion.IsUnknown() && !config.APIKeyWO.IsUnknown() && !m.APIKeyWOVersion.Equal(state.APIKeyWOVersion) {
 		switch {
-		case config.APIKeyWO.IsNull() || config.APIKeyWO.IsUnknown():
-			// ModifyPlan reports this at plan time unless the version was unknown then.
+		case config.APIKeyWO.IsNull():
 			addMissingAPIKeyError(diags)
 		case config.APIKeyWO.ValueString() == "":
 			patch.APIKeys = &[]codersdk.AIProviderKeyMutation{}
@@ -667,36 +673,6 @@ func (m AIProviderResourceModel) updateRequest(state, config AIProviderResourceM
 		}
 	}
 	return patch
-}
-
-func (m AIProviderResourceModel) validateEffectiveUpdateState(state, config AIProviderResourceModel, diags *diag.Diagnostics) {
-	if codersdk.AIProviderType(m.Type.ValueString()) != codersdk.AIProviderTypeBedrock {
-		return
-	}
-
-	bedrock := m.bedrock()
-	if bedrock == nil {
-		diags.AddAttributeError(path.Root("settings"), "Missing Bedrock Settings", "`type = \"bedrock\"` requires `settings.bedrock`; it cannot be removed from an existing Bedrock provider.")
-		return
-	}
-
-	if !credentialsVersionChanged(bedrock, state.bedrock()) {
-		return
-	}
-	cfgBedrock := config.bedrock()
-	if cfgBedrock == nil {
-		return
-	}
-	settings := codersdk.AIProviderBedrockSettings{
-		Region:          bedrockRegion(m.BaseURL.ValueString(), cfgBedrock.Region, bedrock.Region),
-		RoleARN:         cfgBedrock.RoleARN.ValueString(),
-		AccessKey:       stringPtrOrNil(cfgBedrock.AccessKeyWO),
-		AccessKeySecret: stringPtrOrNil(cfgBedrock.AccessKeySecretWO),
-		Protocol:        bedrockProtocol(cfgBedrock.Protocol),
-	}
-	if !settings.IsConfigured() {
-		diags.AddAttributeError(path.Root("settings").AtName("bedrock"), "Missing Bedrock Settings", "`type = \"bedrock\"` requires Bedrock settings sufficient for the Coder API: set `region` or write-only AWS credentials.")
-	}
 }
 
 func (m AIProviderResourceModel) sdkSettings(config AIProviderResourceModel, includeCredentials bool, diags *diag.Diagnostics) codersdk.AIProviderSettings {
@@ -724,7 +700,7 @@ func (m AIProviderResourceModel) sdkSettings(config AIProviderResourceModel, inc
 		Protocol:       bedrockProtocol(bedrock.Protocol),
 	}
 	if includeCredentials {
-		if cfgBedrock == nil || cfgBedrock.AccessKeyWO.IsNull() || cfgBedrock.AccessKeyWO.IsUnknown() || cfgBedrock.AccessKeySecretWO.IsNull() || cfgBedrock.AccessKeySecretWO.IsUnknown() {
+		if cfgBedrock == nil || cfgBedrock.AccessKeyWO.IsNull() || cfgBedrock.AccessKeySecretWO.IsNull() {
 			diags.AddAttributeError(path.Root("settings").AtName("bedrock"), "Missing Bedrock Credentials", "Bedrock credential version changed, so both `access_key_wo` and `access_key_secret_wo` must be configured. Use empty strings for both to clear stored credentials.")
 			return codersdk.AIProviderSettings{}
 		}
@@ -975,17 +951,6 @@ func (bedrockExternalIDPlanModifier) PlanModifyString(ctx context.Context, req p
 	resp.PlanValue = types.StringNull()
 }
 
-func validateAIProviderBaseURL(addError func(path.Path, string, string), attrPath path.Path, raw string) {
-	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		addError(attrPath, "Invalid Base URL", "`base_url` must be an absolute URL, for example `https://api.example.com`.")
-		return
-	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		addError(attrPath, "Invalid Base URL", fmt.Sprintf("`base_url` scheme must be `http` or `https`, got `%s`.", parsed.Scheme))
-	}
-}
-
 func addValidationErrors(diags *diag.Diagnostics, validations []codersdk.ValidationError) {
 	for _, validation := range validations {
 		diags.AddError("Invalid AI Provider Request", fmt.Sprintf("%s: %s", validation.Field, validation.Detail))
@@ -1000,9 +965,10 @@ func bedrockCredentialsConfigured(b *AIProviderBedrockSettingsModel) bool {
 
 // credentialsVersionChanged reports whether the planned credential version
 // requires resending credentials. A null planned version preserves stored
-// credentials rather than rotating them.
+// credentials rather than rotating them, and a version that is unknown while
+// planning decides nothing yet.
 func credentialsVersionChanged(plan, state *AIProviderBedrockSettingsModel) bool {
-	if plan == nil || plan.CredentialsWOVersion.IsNull() {
+	if plan == nil || plan.CredentialsWOVersion.IsNull() || plan.CredentialsWOVersion.IsUnknown() {
 		return false
 	}
 	if state == nil {
