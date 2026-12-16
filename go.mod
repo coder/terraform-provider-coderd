@@ -4,7 +4,7 @@ go 1.26.11
 
 require (
 	cdr.dev/slog/v3 v3.2.0
-	github.com/coder/coder/v2 v2.34.0-rc.0.0.20261214055335-8f56660d63ae
+	github.com/coder/coder/v2 v2.34.0-rc.0.0.20261215012620-9d8e51cf4acf
 	github.com/coder/retry v1.5.1
 	github.com/coder/serpent v0.15.0
 	github.com/coder/websocket v1.8.16
@@ -21,7 +21,6 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/testcontainers/testcontainers-go v0.45.0
 	golang.org/x/mod v0.43.0
-	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
@@ -238,6 +237,6 @@ require (
 	gopkg.in/DataDog/dd-trace-go.v1 v1.74.0 // indirect
 	gopkg.in/ini.v1 v1.67.3 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
+	gopkg.in/yaml.v3 v3.0.1 // indirect
 	storj.io/drpc v0.0.34 // indirect
-	tailscale.com v1.80.3 // indirect
 )
