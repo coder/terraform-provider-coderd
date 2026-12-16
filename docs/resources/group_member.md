@@ -5,6 +5,7 @@ subcategory: "Identity & Access Management"
 description: |-
   The membership of a user in a group. Use this resource to manage single members of a group whose other members Terraform does not manage.
   The user must be a member of the group's organization (see coderd_organization_member). If the user is already a member of the group, Terraform manages that membership from then on.
+  This resource cannot manage the Everyone group of an organization. Its members are the members of the organization, which coderd_organization_member manages.
   ~> Do not use this resource with a coderd_group that sets members. That set removes every member that it does not list.
   Managing group members requires an Enterprise license.
 ---
@@ -14,6 +15,8 @@ description: |-
 The membership of a user in a group. Use this resource to manage single members of a group whose other members Terraform does not manage.
 
 The user must be a member of the group's organization (see `coderd_organization_member`). If the user is already a member of the group, Terraform manages that membership from then on.
+
+This resource cannot manage the `Everyone` group of an organization. Its members are the members of the organization, which `coderd_organization_member` manages.
 
 ~> Do not use this resource with a `coderd_group` that sets `members`. That set removes every member that it does not list.
 
@@ -29,9 +32,14 @@ data "coderd_user" "alice" {
   username = "alice"
 }
 
+data "coderd_organization" "default" {
+  is_default = true
+}
+
 // The group has no `members`, so Terraform leaves its other members alone.
 resource "coderd_group" "on_call" {
-  name = "on-call"
+  organization_id = data.coderd_organization.default.id
+  name            = "on-call"
 }
 
 resource "coderd_group_member" "alice" {

@@ -1,10 +1,14 @@
 package provider
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"regexp"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/coder/coder/v2/codersdk"
@@ -63,8 +67,15 @@ resource "coderd_group_member" "outsider" {
   user_id  = %q
 }
 `, group.ID, outsider.ID)
+	everyoneCfg := providerCfg + fmt.Sprintf(`
+resource "coderd_group_member" "everyone" {
+  group_id = %q
+  user_id  = %q
+}
+`, orgID, user.ID)
 	// On destroy, Terraform removes `user` from the organization first, which
-	// also removes the user from the group.
+	// also removes the user from the group. Terraform removes an organization
+	// membership only if it added or imported it, so the test imports it.
 	cfg := providerCfg + fmt.Sprintf(`
 resource "coderd_group_member" "test" {
   group_id = %q
@@ -112,6 +123,18 @@ resource "coderd_group_member" "existing" {
 				ExpectError: regexp.MustCompile("Unable to add user"),
 			},
 			{
+				// The Everyone group has the ID of its organization.
+				Config:      everyoneCfg,
+				ExpectError: regexp.MustCompile("Unsupported Group"),
+			},
+			{
+				Config:             cfg,
+				ResourceName:       "coderd_organization_member.test",
+				ImportState:        true,
+				ImportStateId:      orgID.String() + "/" + user.ID.String(),
+				ImportStatePersist: true,
+			},
+			{
 				Config: cfg,
 				Check:  checkMembers("tf-acc-gm", "tf-acc-gm-existing", "tf-acc-gm-unmanaged"),
 			},
@@ -129,6 +152,12 @@ resource "coderd_group_member" "existing" {
 				ExpectError:   regexp.MustCompile("Invalid import ID format"),
 			},
 			{
+				ResourceName:  "coderd_group_member.test",
+				ImportState:   true,
+				ImportStateId: orgID.String() + "/" + user.ID.String(),
+				ExpectError:   regexp.MustCompile("Unsupported Group"),
+			},
+			{
 				// Terraform adds back a member that was removed outside of Terraform.
 				PreConfig: func() {
 					_, err := client.PatchGroup(ctx, group.ID, codersdk.PatchGroupRequest{
@@ -143,6 +172,91 @@ resource "coderd_group_member" "existing" {
 					},
 				},
 				Check: checkMembers("tf-acc-gm", "tf-acc-gm-existing", "tf-acc-gm-unmanaged"),
+			},
+		},
+	})
+}
+
+// TestAccGroupMemberResourceRequests checks the requests that the resource
+// sends for a user who is already in the group. A real deployment cannot
+// report a request that the provider did not send.
+func TestAccGroupMemberResourceRequests(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("Acceptance tests are disabled.")
+	}
+	group := codersdk.Group{ID: uuid.New(), OrganizationID: uuid.New()}
+	user := uuid.New()
+
+	var mu sync.Mutex
+	member := true
+	var writes []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.URL.Path == "/api/v2/entitlements":
+			writeJSON(w, http.StatusOK, codersdk.Entitlements{Features: map[codersdk.FeatureName]codersdk.Feature{
+				codersdk.FeatureTemplateRBAC: {Enabled: true},
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/groups":
+			groups := []codersdk.Group{}
+			q := r.URL.Query()
+			if member && q.Get("has_member") == user.String() && q.Get("group_ids") == group.ID.String() {
+				groups = append(groups, group)
+			}
+			writeJSON(w, http.StatusOK, groups)
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/groups/"+group.ID.String():
+			var req codersdk.PatchGroupRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			add := len(req.AddUsers) > 0
+			if add {
+				writes = append(writes, "add")
+			} else {
+				writes = append(writes, "remove")
+			}
+			if add && member {
+				writeJSON(w, http.StatusBadRequest, codersdk.Response{Message: "Cannot add the same user to a group twice!"})
+				return
+			}
+			member = add
+			writeJSON(w, http.StatusOK, group)
+		default:
+			writeJSON(w, http.StatusNotFound, codersdk.Response{Message: "Not Found."})
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	check := func(wantMember bool, want ...string) resource.TestCheckFunc {
+		return func(*terraform.State) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(writes, want) || member != wantMember {
+				return fmt.Errorf("expected the requests %q and member = %t, got %q and member = %t", want, wantMember, writes, member)
+			}
+			return nil
+		}
+	}
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             check(false, "remove"),
+		Steps: []resource.TestStep{
+			{
+				Config: fmt.Sprintf(`
+provider "coderd" {
+  url   = %q
+  token = "fake"
+}
+
+resource "coderd_group_member" "test" {
+  group_id = %q
+  user_id  = %q
+}
+`, srv.URL, group.ID, user),
+				Check: check(true),
 			},
 		},
 	})
