@@ -73,8 +73,8 @@ func TestIntegration(t *testing.T) {
 					AddUsers: []string{user1.ID.String()},
 				})
 				assert.NoError(t, err)
-				// The caller now belongs to two organizations, so the provider
-				// has to fall back to the deployment's default organization.
+				// The caller now belongs to two organizations. New users must
+				// still land in the deployment's default organization.
 				_, err = c.CreateOrganization(ctx, codersdk.CreateOrganizationRequest{Name: "other"})
 				assert.NoError(t, err)
 			},

@@ -12,16 +12,22 @@ resource "coderd_ai_provider" "anthropic" {
   api_key_wo_version = 1
 }
 
+data "coderd_organization" "default" {
+  is_default = true
+}
+
 resource "coderd_group" "agents_users" {
-  name = "agents-users"
+  organization_id = data.coderd_organization.default.id
+  name            = "agents-users"
 }
 
 resource "coderd_agents_model" "sonnet" {
-  ai_provider_id = coderd_ai_provider.anthropic.id
-  model          = "claude-3-5-sonnet-20241022"
-  display_name   = "Claude 3.5 Sonnet"
-  enabled        = true
-  context_limit  = 200000
+  organization_id = data.coderd_organization.default.id
+  ai_provider_id  = coderd_ai_provider.anthropic.id
+  model           = "claude-3-5-sonnet-20241022"
+  display_name    = "Claude 3.5 Sonnet"
+  enabled         = true
+  context_limit   = 200000
 
   model_config = jsonencode({
     max_output_tokens = 8192

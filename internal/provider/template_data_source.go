@@ -79,10 +79,15 @@ func (d *TemplateDataSource) Schema(ctx context.Context, req datasource.SchemaRe
 
 		Attributes: map[string]schema.Attribute{
 			"organization_id": schema.StringAttribute{
-				MarkdownDescription: "ID of the organization the template is associated with. This field will be populated if an ID is supplied. Defaults to the provider default organization ID.",
+				MarkdownDescription: "ID of the organization the template is associated with. Required when retrieving the template by name. This field will be populated if an ID is supplied.",
 				CustomType:          UUIDType,
 				Optional:            true,
 				Computed:            true,
+				Validators: []validator.String{
+					stringvalidator.AtLeastOneOf(path.Expressions{
+						path.MatchRoot("id"),
+					}...),
+				},
 			},
 			"id": schema.StringAttribute{
 				MarkdownDescription: "The ID of the template to retrieve. This field will be populated if a template name is supplied.",
@@ -267,13 +272,6 @@ func (d *TemplateDataSource) Read(ctx context.Context, req datasource.ReadReques
 	if data.ID.ValueUUID() != uuid.Nil {
 		template, err = client.Template(ctx, data.ID.ValueUUID())
 	} else {
-		if data.OrganizationID.ValueUUID() == uuid.Nil {
-			data.OrganizationID = UUIDValue(d.data.DefaultOrganizationID)
-		}
-		if data.OrganizationID.ValueUUID() == uuid.Nil {
-			resp.Diagnostics.AddError("Client Error", "name requires organization_id to be set")
-			return
-		}
 		template, err = client.TemplateByName(ctx, data.OrganizationID.ValueUUID(), data.Name.ValueString())
 	}
 	if err != nil {

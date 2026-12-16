@@ -60,7 +60,7 @@ func (r *UserResource) Metadata(ctx context.Context, req resource.MetadataReques
 func (r *UserResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "A user on the Coder deployment.\n\n" +
-			"Coder adds a new user to the provider's default organization.",
+			"Coder adds a new user to the deployment's default organization.",
 
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -221,12 +221,13 @@ func (r *UserResource) Create(ctx context.Context, req resource.CreateRequest, r
 		return
 	}
 	user, err := client.CreateUserWithOrgs(ctx, codersdk.CreateUserRequestWithOrgs{
-		Email:           data.Email.ValueString(),
-		Username:        data.Username.ValueString(),
-		Name:            data.Name.ValueString(),
-		Password:        data.Password.ValueString(),
-		UserLoginType:   loginType,
-		OrganizationIDs: []uuid.UUID{r.data.DefaultOrganizationID},
+		Email:         data.Email.ValueString(),
+		Username:      data.Username.ValueString(),
+		Name:          data.Name.ValueString(),
+		Password:      data.Password.ValueString(),
+		UserLoginType: loginType,
+		// Coder reads the nil UUID as the deployment's default organization.
+		OrganizationIDs: []uuid.UUID{uuid.Nil},
 		ServiceAccount:  data.IsServiceAccount.ValueBool(),
 	})
 	if err != nil {

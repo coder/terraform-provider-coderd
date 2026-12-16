@@ -12,11 +12,16 @@ resource "coderd_ai_provider" "anthropic" {
   api_key_wo_version = 1
 }
 
+data "coderd_organization" "default" {
+  is_default = true
+}
+
 resource "coderd_agents_model" "sonnet" {
-  ai_provider_id = coderd_ai_provider.anthropic.id
-  model          = "claude-3-5-sonnet-20241022"
-  display_name   = "Claude 3.5 Sonnet"
-  context_limit  = 200000
+  organization_id = data.coderd_organization.default.id
+  ai_provider_id  = coderd_ai_provider.anthropic.id
+  model           = "claude-3-5-sonnet-20241022"
+  display_name    = "Claude 3.5 Sonnet"
+  context_limit   = 200000
 }
 
 # Mark the Sonnet model as the default for Coder Agents in its organization.

@@ -27,11 +27,17 @@ resource "coderd_ai_provider" "openai" {
   api_key_wo_version = 1
 }
 
+data "coderd_organization" "default" {
+  is_default = true
+}
+
 resource "coderd_group" "agents_users" {
-  name = "agents-users"
+  organization_id = data.coderd_organization.default.id
+  name            = "agents-users"
 }
 
 resource "coderd_agents_model" "claude_opus" {
+  organization_id       = data.coderd_organization.default.id
   ai_provider_id        = coderd_ai_provider.anthropic.id
   model                 = "claude-opus-4-8"
   display_name          = "Claude Opus 4.8"
@@ -58,6 +64,7 @@ resource "coderd_agents_model" "claude_opus" {
 }
 
 resource "coderd_agents_model" "claude_sonnet" {
+  organization_id       = data.coderd_organization.default.id
   ai_provider_id        = coderd_ai_provider.anthropic.id
   model                 = "claude-sonnet-4-6"
   display_name          = "Claude Sonnet 4.6"
@@ -82,6 +89,7 @@ resource "coderd_agents_model" "claude_sonnet" {
 }
 
 resource "coderd_agents_model" "gpt_xhigh" {
+  organization_id       = data.coderd_organization.default.id
   ai_provider_id        = coderd_ai_provider.openai.id
   model                 = "gpt-5.5"
   display_name          = "GPT-5.5"
@@ -106,6 +114,7 @@ resource "coderd_agents_model" "gpt_xhigh" {
 }
 
 resource "coderd_agents_model" "gpt_mini" {
+  organization_id       = data.coderd_organization.default.id
   ai_provider_id        = coderd_ai_provider.openai.id
   model                 = "gpt-5.4-mini"
   display_name          = "GPT-5.4 Mini"

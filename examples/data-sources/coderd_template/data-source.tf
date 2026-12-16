@@ -1,15 +1,21 @@
-// Get a template on the provider's default organization by `id`
+data "coderd_organization" "default" {
+  is_default = true
+}
+
+// Get a template by `id`
 data "coderd_template" "ubuntu-main" {
   id = "abcd-efg-hijk"
 }
 
-// Get a template on the provider's default organization by `name`
+// Get a template by `name` + `organization_id`
 data "coderd_template" "windows-main" {
-  name = "windows-main"
+  organization_id = data.coderd_organization.default.id
+  name            = "windows-main"
 }
 
 // Manage a template resource with the same permissions & settings as an existing template
 resource "coderd_template" "debian-main" {
+  organization_id                   = data.coderd_organization.default.id
   name                              = "debian-main"
   versions                          = [/* ... */]
   acl                               = data.coderd_template.ubuntu-main.acl

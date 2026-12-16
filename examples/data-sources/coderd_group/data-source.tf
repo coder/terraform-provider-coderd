@@ -1,17 +1,23 @@
-// Get a group on the provider default organization by `id`
+data "coderd_organization" "default" {
+  is_default = true
+}
+
+// Get a group by `id`
 data "coderd_group" "employees" {
   id = "abcd-efg-hijk"
 }
 
-// Get a group on the provider default organization by `name` + `organization_id`
+// Get a group by `name` + `organization_id`
 data "coderd_group" "bosses" {
-  name = "bosses"
+  organization_id = data.coderd_organization.default.id
+  name            = "bosses"
 }
 
 // Use them to apply ACL to a template
 resource "coderd_template" "example" {
-  name     = "example-template"
-  versions = [/* ... */]
+  organization_id = data.coderd_organization.default.id
+  name            = "example-template"
+  versions        = [/* ... */]
   acl = {
     groups = [
       {

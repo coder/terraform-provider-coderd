@@ -108,7 +108,7 @@ func TestAccGroupDataSource(t *testing.T) {
 		})
 	})
 
-	t.Run("UseDefaultOrganizationIDOk", func(t *testing.T) {
+	t.Run("NameOnlyError", func(t *testing.T) {
 		cfg := testAccGroupDataSourceConfig{
 			URL:   client.URL.String(),
 			Token: client.SessionToken(),
@@ -119,8 +119,8 @@ func TestAccGroupDataSource(t *testing.T) {
 			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 			Steps: []resource.TestStep{
 				{
-					Config: cfg.String(t),
-					Check:  checkFn,
+					Config:      cfg.String(t),
+					ExpectError: regexp.MustCompile(`At least one attribute out of \[id,organization_id\] must be specified`),
 				},
 			},
 		})

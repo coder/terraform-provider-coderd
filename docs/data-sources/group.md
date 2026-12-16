@@ -13,20 +13,26 @@ An existing group on the Coder deployment.
 ## Example Usage
 
 ```terraform
-// Get a group on the provider default organization by `id`
+data "coderd_organization" "default" {
+  is_default = true
+}
+
+// Get a group by `id`
 data "coderd_group" "employees" {
   id = "abcd-efg-hijk"
 }
 
-// Get a group on the provider default organization by `name` + `organization_id`
+// Get a group by `name` + `organization_id`
 data "coderd_group" "bosses" {
-  name = "bosses"
+  organization_id = data.coderd_organization.default.id
+  name            = "bosses"
 }
 
 // Use them to apply ACL to a template
 resource "coderd_template" "example" {
-  name     = "example-template"
-  versions = [/* ... */]
+  organization_id = data.coderd_organization.default.id
+  name            = "example-template"
+  versions        = [/* ... */]
   acl = {
     groups = [
       {
@@ -50,7 +56,7 @@ resource "coderd_template" "example" {
 
 - `id` (String) The ID of the group to retrieve. This field will be populated if a name and organization ID is supplied.
 - `name` (String) The name of the group to retrieve. This field will be populated if an ID is supplied.
-- `organization_id` (String) The organization ID that the group belongs to. This field will be populated if an ID is supplied. Defaults to the provider default organization ID.
+- `organization_id` (String) The organization ID that the group belongs to. Required when retrieving the group by name. This field will be populated if an ID is supplied.
 
 ### Read-Only
 

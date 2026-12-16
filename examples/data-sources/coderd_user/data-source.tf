@@ -15,9 +15,14 @@ data "coderd_user" "developer" {
 }
 
 
+data "coderd_organization" "default" {
+  is_default = true
+}
+
 // Use them to create a group
 resource "coderd_group" "bosses" {
-  name = "group"
+  organization_id = data.coderd_organization.default.id
+  name            = "group"
   members = [
     data.coderd_user.admin.id,
     data.coderd_user.manager.id

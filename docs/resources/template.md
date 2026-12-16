@@ -30,9 +30,14 @@ resource "coderd_user" "coder1" {
   email    = "coder1@coder.com"
 }
 
+data "coderd_organization" "default" {
+  is_default = true
+}
+
 resource "coderd_template" "ubuntu-main" {
-  name        = "ubuntu-main"
-  description = "The main template for developing on Ubuntu."
+  organization_id = data.coderd_organization.default.id
+  name            = "ubuntu-main"
+  description     = "The main template for developing on Ubuntu."
   versions = [
     {
       name        = "stable-${var.COMMIT_SHA}"
@@ -61,6 +66,7 @@ resource "coderd_template" "ubuntu-main" {
 ### Required
 
 - `name` (String) The name of the template.
+- `organization_id` (String) The ID of the organization that owns the template.
 
 ### Optional
 
@@ -81,7 +87,6 @@ resource "coderd_template" "ubuntu-main" {
 - `failure_ttl_ms` (Number) (Enterprise) The max lifetime before Coder stops all resources for failed workspaces created from this template, in milliseconds.
 - `icon` (String) Relative path or external URL that specifies an icon to be displayed in the dashboard.
 - `max_port_share_level` (String) (Enterprise) The maximum port share level for workspaces created from this template. Defaults to `owner` on an Enterprise deployment, or `public` otherwise.
-- `organization_id` (String) The ID of the organization. Defaults to the provider's default organization
 - `require_active_version` (Boolean) (Enterprise) Whether workspaces must be created from the active version of this template. Defaults to false.
 - `time_til_dormant_autodelete_ms` (Number) (Enterprise) The max lifetime before Coder permanently deletes dormant workspaces created from this template.
 - `time_til_dormant_ms` (Number) (Enterprise) The max lifetime before Coder locks inactive workspaces created from this template, in milliseconds.

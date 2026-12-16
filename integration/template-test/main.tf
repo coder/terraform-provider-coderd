@@ -22,6 +22,7 @@ data "coderd_organization" "default" {
 }
 
 resource "coderd_template" "sample" {
+  organization_id       = data.coderd_organization.default.id
   name                  = "example-template"
   allow_user_auto_stop  = false
   allow_user_auto_start = false

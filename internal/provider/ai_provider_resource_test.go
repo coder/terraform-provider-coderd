@@ -785,8 +785,9 @@ resource "coderd_ai_provider" "test" {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			// PlanOnly reaches provider Configure(), which fetches the current user
-			// and entitlements, so use a mock server instead of an unreachable URL.
+			// PlanOnly reaches provider Configure(), which fetches entitlements, so
+
+			// use a mock server instead of an unreachable URL.
 			srv := newMockServer(nil)
 			defer srv.Close()
 

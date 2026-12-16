@@ -79,14 +79,14 @@ func resolveOrganizationID(state, plan UUID, modelID uuid.UUID, diags *diag.Diag
 	return uuid.Nil
 }
 
-const agentsModelOrganizationRequiresReplaceDescription = "Requires replace if configured and the prior state already records an organization."
+const agentsModelOrganizationRequiresReplaceDescription = "Requires replace if the prior state already records an organization."
 
-// agentsModelOrganizationRequiresReplace forces replacement when a configured
+// agentsModelOrganizationRequiresReplace forces replacement when
 // organization_id changes, except when prior state records none: such state
 // predates organization-scoped chat models, and adopting the configured value
 // is an in-place update, not a move.
 func agentsModelOrganizationRequiresReplace(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
-	resp.RequiresReplace = !req.ConfigValue.IsNull() && !req.StateValue.IsNull()
+	resp.RequiresReplace = !req.StateValue.IsNull()
 }
 
 func legacyAgentsModelStateDetail(modelID uuid.UUID) string {
@@ -139,10 +139,9 @@ func (r *AgentsModelResource) Schema(ctx context.Context, req resource.SchemaReq
 				},
 			},
 			"organization_id": schema.StringAttribute{
-				MarkdownDescription: "Organization ID that owns the Agents model configuration. Defaults to the provider default organization ID.",
+				MarkdownDescription: "Organization ID that owns the Agents model configuration.",
 				CustomType:          UUIDType,
-				Optional:            true,
-				Computed:            true,
+				Required:            true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplaceIf(
 						agentsModelOrganizationRequiresReplace,
@@ -258,9 +257,6 @@ func (r *AgentsModelResource) Create(ctx context.Context, req resource.CreateReq
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
-	}
-	if plan.OrganizationID.IsNull() || plan.OrganizationID.IsUnknown() {
-		plan.OrganizationID = UUIDValue(r.data.DefaultOrganizationID)
 	}
 	createReq := plan.createRequest(&resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
@@ -465,41 +461,38 @@ func (r *AgentsModelResource) ImportState(ctx context.Context, req resource.Impo
 func (r *AgentsModelResource) agentsModelCreateDiag(ctx context.Context, organizationID uuid.UUID, createErr error) diag.Diagnostics {
 	var diags diag.Diagnostics
 
-	var sdkErr *codersdk.Error
-	if !errors.As(createErr, &sdkErr) || sdkErr.StatusCode() != http.StatusNotFound {
+	if !isHTTPNotFound(createErr) {
 		diags.AddError("Client Error", fmt.Sprintf("Unable to create Agents model, got error: %s", createErr))
 		return diags
 	}
 
 	createEndpoint := fmt.Sprintf("/api/v2/organizations/%s/chats/models", organizationID)
-	probeEndpoint := fmt.Sprintf("/api/v2/organizations/%s/chats/models", r.data.DefaultOrganizationID)
-	_, probeErr := r.experimentalClient().ChatModels(ctx, r.data.DefaultOrganizationID)
-	if probeErr == nil {
+	organizationEndpoint := fmt.Sprintf("/api/v2/organizations/%s", organizationID)
+	_, organizationErr := r.data.Client.Organization(ctx, organizationID)
+	if organizationErr == nil {
 		diags.AddError(
-			"Invalid Agents Model Organization",
-			fmt.Sprintf("Unable to create the Agents model: the deployment returned 404 for %s, but the same endpoint is available for the provider's default organization. "+
-				"Organization %s may not exist or the token may not have access to it. Original error: %s",
-				createEndpoint, organizationID, createErr),
+			"Agents Model Endpoint Unavailable",
+			fmt.Sprintf("Unable to create the Agents model: the deployment returned 404 for %s, but the organization is available at %s. "+
+				"This resource requires Coder version %s or later; upgrade the deployment, or remove "+
+				"`coderd_agents_model` from your configuration. Original error: %s",
+				createEndpoint, organizationEndpoint, agentsModelMinVersion, createErr),
 		)
 		return diags
 	}
-
-	var probeSDKErr *codersdk.Error
-	if errors.As(probeErr, &probeSDKErr) && probeSDKErr.StatusCode() == http.StatusNotFound {
+	if isHTTPNotFound(organizationErr) {
 		diags.AddError(
-			"Agents Model Endpoint Unavailable",
-			fmt.Sprintf("Unable to create the Agents model: the deployment returned 404 for %s, and the capability probe returned 404 for %s. "+
-				"This resource requires Coder version %s or later; upgrade the deployment, or remove "+
-				"`coderd_agents_model` from your configuration. Original error: %s. Probe error: %s",
-				createEndpoint, probeEndpoint, agentsModelMinVersion, createErr, probeErr),
+			"Invalid Agents Model Organization",
+			fmt.Sprintf("Unable to create the Agents model: %s and %s both returned 404. "+
+				"Organization %s may not exist or the token may not have access to it. Original error: %s. Organization probe error: %s",
+				createEndpoint, organizationEndpoint, organizationID, createErr, organizationErr),
 		)
 		return diags
 	}
 
 	diags.AddError(
 		"Client Error",
-		fmt.Sprintf("Unable to create the Agents model, and unable to determine whether the endpoint is supported because the capability probe for %s also failed. Original error: %s. Probe error: %s",
-			probeEndpoint, createErr, probeErr),
+		fmt.Sprintf("Unable to create the Agents model, and unable to determine whether the endpoint is supported because probing %s also failed. Original error: %s. Organization probe error: %s",
+			organizationEndpoint, createErr, organizationErr),
 	)
 	return diags
 }

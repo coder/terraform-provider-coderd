@@ -195,12 +195,11 @@ func (r *AgentsMCPServerResource) Schema(ctx context.Context, req resource.Schem
 				},
 			},
 			"organization_id": schema.StringAttribute{
-				MarkdownDescription: "Organization ID that owns the MCP server configuration. Defaults to the provider default organization ID.",
+				MarkdownDescription: "Organization ID that owns the MCP server configuration.",
 				CustomType:          UUIDType,
-				Optional:            true,
-				Computed:            true,
+				Required:            true,
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplaceIfConfigured(),
+					stringplanmodifier.RequiresReplace(),
 				},
 			},
 			"display_name": schema.StringAttribute{
@@ -517,9 +516,6 @@ func (r *AgentsMCPServerResource) Create(ctx context.Context, req resource.Creat
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
-	}
-	if plan.OrganizationID.IsNull() || plan.OrganizationID.IsUnknown() {
-		plan.OrganizationID = UUIDValue(r.data.DefaultOrganizationID)
 	}
 
 	createReq := plan.createRequest(ctx, config, &resp.Diagnostics)

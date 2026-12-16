@@ -32,10 +32,15 @@ variable "mcp_api_key" {
   sensitive = true
 }
 
+data "coderd_organization" "default" {
+  is_default = true
+}
+
 resource "coderd_agents_mcp_server" "example" {
-  display_name = "Internal Search"
-  slug         = "internal-search"
-  url          = "https://mcp.example.com/v1"
+  organization_id = data.coderd_organization.default.id
+  display_name    = "Internal Search"
+  slug            = "internal-search"
+  url             = "https://mcp.example.com/v1"
 
   auth_type                = "api_key"
   api_key_header           = "Authorization"
@@ -55,6 +60,7 @@ resource "coderd_agents_mcp_server" "example" {
 ### Required
 
 - `display_name` (String) Display name shown in Coder.
+- `organization_id` (String) Organization ID that owns the MCP server configuration.
 - `slug` (String) Organization-unique slug for the MCP server. The slug can be updated in place.
 - `url` (String) MCP server URL. Changing this value invalidates users' stored OAuth tokens.
 
@@ -82,7 +88,6 @@ resource "coderd_agents_mcp_server" "example" {
 - `oauth2_revocation_url` (String) OAuth2 token revocation URL. It can be populated by server-side discovery. Changing it invalidates users' stored OAuth tokens.
 - `oauth2_scopes` (String) Space-separated OAuth2 scopes.
 - `oauth2_token_url` (String) OAuth2 token URL. It can be populated by server-side discovery. Changing it invalidates users' stored OAuth tokens.
-- `organization_id` (String) Organization ID that owns the MCP server configuration. Defaults to the provider default organization ID.
 - `tool_allow_list` (Set of String) Tool names that are allowed. An empty set allows all tools unless denied.
 - `tool_deny_list` (Set of String) Tool names that are denied.
 - `transport` (String) MCP transport. Valid values are `streamable_http` and `sse`. Defaults to `streamable_http`.

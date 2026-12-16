@@ -26,7 +26,8 @@ resource "coderd_user" "manager" {
 }
 
 resource "coderd_group" "bosses" {
-  name = "group"
+  organization_id = data.coderd_organization.default.id
+  name            = "group"
   members = [
     data.coderd_user.admin.id,
     resource.coderd_user.manager.id
@@ -34,7 +35,8 @@ resource "coderd_group" "bosses" {
 }
 
 resource "coderd_template" "example" {
-  name = "example-template"
+  organization_id = data.coderd_organization.default.id
+  name            = "example-template"
   versions = [{
     directory = "./example-template"
     active    = true

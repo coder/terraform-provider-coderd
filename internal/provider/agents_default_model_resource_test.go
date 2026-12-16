@@ -168,7 +168,6 @@ func TestAgentsDefaultModelPatch404Diagnostics(t *testing.T) {
 			t.Parallel()
 
 			targetOrganizationID := uuid.New()
-			defaultOrganizationID := uuid.New()
 			modelID := uuid.New()
 			targetCollectionPath := fmt.Sprintf("/api/v2/organizations/%s/chats/models", targetOrganizationID)
 			modelPath := fmt.Sprintf("%s/%s", targetCollectionPath, modelID)
@@ -194,7 +193,7 @@ func TestAgentsDefaultModelPatch404Diagnostics(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 
-			r := newAgentsDefaultModelTestResource(t, srv.URL, defaultOrganizationID)
+			r := newAgentsDefaultModelTestResource(t, srv.URL)
 			_, err := r.setDefault(t.Context(), targetOrganizationID, modelID)
 			require.Error(t, err)
 
@@ -215,17 +214,11 @@ func TestAgentsDefaultModelReadCollection404(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		name                           string
-		targetCollectionStatus         int
-		providerDefaultMatchesTargetID bool
+		name                   string
+		targetCollectionStatus int
 	}{
 		{
-			name:                           "configured provider default organization missing",
-			targetCollectionStatus:         http.StatusNotFound,
-			providerDefaultMatchesTargetID: true,
-		},
-		{
-			name:                   "other organization missing",
+			name:                   "organization missing",
 			targetCollectionStatus: http.StatusNotFound,
 		},
 		{
@@ -241,10 +234,6 @@ func TestAgentsDefaultModelReadCollection404(t *testing.T) {
 			t.Parallel()
 
 			targetOrganizationID := uuid.New()
-			defaultOrganizationID := uuid.New()
-			if tc.providerDefaultMatchesTargetID {
-				defaultOrganizationID = targetOrganizationID
-			}
 			modelID := uuid.New()
 			targetCollectionPath := fmt.Sprintf("/api/v2/organizations/%s/chats/models", targetOrganizationID)
 			var requestCount atomic.Int32
@@ -259,7 +248,7 @@ func TestAgentsDefaultModelReadCollection404(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 
-			r := newAgentsDefaultModelTestResource(t, srv.URL, defaultOrganizationID)
+			r := newAgentsDefaultModelTestResource(t, srv.URL)
 			state := agentsDefaultModelTestState(t, r, AgentsDefaultModelResourceModel{
 				OrganizationID: UUIDValue(targetOrganizationID),
 				ModelID:        UUIDValue(modelID),
@@ -274,15 +263,12 @@ func TestAgentsDefaultModelReadCollection404(t *testing.T) {
 	}
 }
 
-func newAgentsDefaultModelTestResource(t *testing.T, serverURL string, defaultOrganizationID uuid.UUID) *AgentsDefaultModelResource {
+func newAgentsDefaultModelTestResource(t *testing.T, serverURL string) *AgentsDefaultModelResource {
 	t.Helper()
 
 	parsedURL, err := url.Parse(serverURL)
 	require.NoError(t, err)
-	return &AgentsDefaultModelResource{data: &CoderdProviderData{
-		Client:                codersdk.New(parsedURL),
-		DefaultOrganizationID: defaultOrganizationID,
-	}}
+	return &AgentsDefaultModelResource{data: &CoderdProviderData{Client: codersdk.New(parsedURL)}}
 }
 
 func agentsDefaultModelTestState(t *testing.T, r *AgentsDefaultModelResource, model AgentsDefaultModelResourceModel) tfsdk.State {
@@ -321,8 +307,9 @@ func writeAgentsDefaultModelCollectionResponse(w http.ResponseWriter, status int
 func TestAgentsDefaultModelResourceValidationDefersUnknownConfig(t *testing.T) {
 	t.Parallel()
 
-	// PlanOnly reaches provider Configure(), which fetches the current user
-	// and entitlements, so use a mock server instead of an unreachable URL.
+	// PlanOnly reaches provider Configure(), which fetches entitlements, so
+
+	// use a mock server instead of an unreachable URL.
 	srv := newMockServer(nil)
 	defer srv.Close()
 
@@ -519,8 +506,8 @@ func fakeAgentsDefaultModelMigrationServer(t *testing.T, orgID uuid.UUID, model 
 	modelPath := fmt.Sprintf("/api/v2/organizations/%s/chats/models/%s", orgID, model.ID)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-		// Configure fetches the current user and entitlements; the user
-		// payload decodes acceptably for both.
+		// Configure fetches entitlements; the user payload decodes
+		// acceptably for it.
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"id":"%s","username":"admin","organization_ids":["%s"]}`, uuid.NewString(), orgID)
 	})
@@ -580,16 +567,22 @@ provider "coderd" {
   token = %q
 }
 
+data "coderd_organization" "default" {
+  is_default = true
+}
+
 resource "coderd_agents_model" "sonnet" {
-  ai_provider_id = %q
-  model          = "claude-3-5-sonnet-20241022"
-  context_limit  = 200000
+  organization_id = data.coderd_organization.default.id
+  ai_provider_id  = %q
+  model           = "claude-3-5-sonnet-20241022"
+  context_limit   = 200000
 }
 
 resource "coderd_agents_model" "opus" {
-  ai_provider_id = %q
-  model          = "claude-3-opus-20240229"
-  context_limit  = 200000
+  organization_id = data.coderd_organization.default.id
+  ai_provider_id  = %q
+  model           = "claude-3-opus-20240229"
+  context_limit   = 200000
 }
 
 resource "coderd_agents_default_model" "default" {
