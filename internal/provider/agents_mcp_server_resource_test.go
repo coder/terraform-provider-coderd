@@ -715,8 +715,9 @@ resource "terraform_data" "nullendpoint" {
 
 // TestAccAgentsMCPServerResourceACL covers the acl attribute against a real
 // deployment: a list that Coder rejects on create leaves the server tainted,
-// and a configured list replaces the default Everyone entry and undoes changes
-// made outside Terraform.
+// a configured list replaces the default Everyone entry and undoes changes
+// made outside Terraform, and a token that cannot read the list leaves it in
+// state.
 func TestAccAgentsMCPServerResourceACL(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("TF_ACC") == "" {
@@ -735,23 +736,28 @@ func TestAccAgentsMCPServerResourceACL(t *testing.T) {
 		OrganizationIDs: []uuid.UUID{org.ID},
 	})
 	require.NoError(t, err, "create an organization member")
+	// An Auditor on the access list can read the server, but not the list.
+	_, err = client.UpdateUserRoles(ctx, member.ID.String(), codersdk.UpdateRoles{Roles: []string{codersdk.RoleAuditor}})
+	require.NoError(t, err, "make the member an Auditor")
+	memberToken := accSessionToken(ctx, t, client, "mcp-acl@coder.com", "SomeSecurePassword!")
 
 	const addr = "coderd_agents_mcp_server.test"
 	base := testAccAgentsMCPServerResourceConfig{
 		URL:         client.URL.String(),
-		Token:       client.SessionToken(),
 		DisplayName: "MCP ACL",
 		Slug:        "mcp-acl",
 		ServerURL:   "https://mcp.example.com/v1",
 	}
-	only := func(user uuid.UUID) string {
+	onlyAs := func(token string, user uuid.UUID) string {
 		cfg := base
+		cfg.Token = token
 		cfg.RawConfig = fmt.Sprintf(`  acl = {
     users  = [%q]
     groups = []
   }`, user)
 		return cfg.String(t)
 	}
+	only := func(user uuid.UUID) string { return onlyAs(client.SessionToken(), user) }
 
 	// serverID also asserts that the tainted server is gone: the
 	// organization has one MCP server.
@@ -795,6 +801,11 @@ func TestAccAgentsMCPServerResourceACL(t *testing.T) {
 					},
 				},
 				Check: checkACL(justMember, nil),
+			},
+			{
+				// State keeps the list that the token cannot read.
+				Config: onlyAs(memberToken, member.ID),
+				Check:  checkACL(justMember, nil),
 			},
 			{
 				PreConfig: func() {
