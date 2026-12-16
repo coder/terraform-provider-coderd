@@ -4,20 +4,23 @@ page_title: "coderd_organization_member Resource - terraform-provider-coderd"
 subcategory: "Identity & Access Management"
 description: |-
   The membership of a user in an organization, with the user's roles in that organization.
-  Coder adds each new user to one organization (see coderd_user). Use this resource to add the user to other organizations, or to manage the user's roles in any organization. If the user is already a member of the organization, Terraform manages that membership from then on.
-  Destroying this resource removes the user from the organization and from every group in it.
+  Coder adds each new user to the deployment's default organization (see coderd_user). Use this resource to add the user to other organizations, or to manage the user's roles in any organization.
+  Destroying this resource removes the user from the organization and from every group in it. If the user was already a member of the organization when Terraform created this resource, Terraform does not remove that membership: destroying the resource keeps the user in the organization, and removes the user's roles if roles was set. To let Terraform remove a membership that it did not add, import it.
   Coder does not let a user leave an organization or change their own roles in it, so do not manage the membership of the user that owns the provider token.
+  When organization sync is configured, Coder does not let you add an OIDC user to an organization, and sets the user's organizations again at each login. Do not manage the memberships of such users with this resource.
 ---
 
 # coderd_organization_member (Resource)
 
 The membership of a user in an organization, with the user's roles in that organization.
 
-Coder adds each new user to one organization (see `coderd_user`). Use this resource to add the user to other organizations, or to manage the user's roles in any organization. If the user is already a member of the organization, Terraform manages that membership from then on.
+Coder adds each new user to the deployment's default organization (see `coderd_user`). Use this resource to add the user to other organizations, or to manage the user's roles in any organization.
 
-Destroying this resource removes the user from the organization and from every group in it.
+Destroying this resource removes the user from the organization and from every group in it. If the user was already a member of the organization when Terraform created this resource, Terraform does not remove that membership: destroying the resource keeps the user in the organization, and removes the user's roles if `roles` was set. To let Terraform remove a membership that it did not add, import it.
 
 Coder does not let a user leave an organization or change their own roles in it, so do not manage the membership of the user that owns the provider token.
+
+When organization sync is configured, Coder does not let you add an OIDC user to an organization, and sets the user's organizations again at each login. Do not manage the memberships of such users with this resource.
 
 ## Example Usage
 
