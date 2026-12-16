@@ -30,7 +30,9 @@ func agentsACLAttribute(noun, alwaysAllowed string) schema.SingleNestedAttribute
 	return schema.SingleNestedAttribute{
 		MarkdownDescription: fmt.Sprintf("Users and groups that can use this %[1]s. %[2]s can use every %[1]s. "+
 			"Coder gives the organization's `Everyone` group access to new %[1]ss. "+
-			"Terraform removes the users and groups that `acl` does not list. Omit `acl` to leave the access list as it is.", noun, alwaysAllowed),
+			"Terraform removes the users and groups that `acl` does not list. Omit `acl` to leave the access list as it is. "+
+			"Reading and changing the list needs permission to share the %[1]s, which owners and organization admins have. "+
+			"With a token that lacks it, Terraform keeps `acl` in state as it is and does not detect changes to the list.", noun, alwaysAllowed),
 		Optional: true,
 		Computed: true,
 		PlanModifiers: []planmodifier.Object{
@@ -85,9 +87,16 @@ type agentsACL[Role ~string] struct {
 	patch func(ctx context.Context, userRoles, groupRoles map[string]Role) error
 }
 
-func (a agentsACL[Role]) read(ctx context.Context, diags *diag.Diagnostics) types.Object {
-	users, groups, ok := a.members(ctx, diags)
-	if !ok {
+// read returns the list that Coder stores. Coder answers 404 for the list
+// when the token can read the resource but cannot share it: read then
+// returns prior, the list that state already holds.
+func (a agentsACL[Role]) read(ctx context.Context, prior types.Object, diags *diag.Diagnostics) types.Object {
+	users, groups, err := a.get(ctx)
+	if isHTTPNotFound(err) {
+		return prior
+	}
+	if err != nil {
+		diags.AddError("Client Error", fmt.Sprintf("Unable to read %s access list, got error: %s", a.noun, err))
 		return types.ObjectNull(agentsACLAttrTypes)
 	}
 	return agentsACLValue(users, groups)
@@ -95,16 +104,21 @@ func (a agentsACL[Role]) read(ctx context.Context, diags *diag.Diagnostics) type
 
 // sync makes the list that Coder stores equal to planned and returns the
 // value for state. On create, an omitted acl plans as unknown: sync then
-// changes nothing and returns the stored list. sync diffs against a fresh
+// changes nothing and returns what read returns. sync diffs against a fresh
 // read, not state, so that it also removes entries that state does not know
 // about. If a request fails, sync reports the error and returns null.
 func (a agentsACL[Role]) sync(ctx context.Context, planned types.Object, diags *diag.Diagnostics) types.Object {
-	users, groups, ok := a.members(ctx, diags)
-	if !ok {
-		return types.ObjectNull(agentsACLAttrTypes)
-	}
 	if planned.IsUnknown() {
-		return agentsACLValue(users, groups)
+		return a.read(ctx, types.ObjectNull(agentsACLAttrTypes), diags)
+	}
+	users, groups, err := a.get(ctx)
+	if err != nil {
+		detail := fmt.Sprintf("Unable to read %s access list, got error: %s", a.noun, err)
+		if isHTTPNotFound(err) {
+			detail += fmt.Sprintf("\n\nCoder returns 404 when the token cannot share the %s. Use a token for a user with the Owner or Organization Admin role.", a.noun)
+		}
+		diags.AddError("Client Error", detail)
+		return types.ObjectNull(agentsACLAttrTypes)
 	}
 	var want agentsACLModel
 	decodeDiags := planned.As(ctx, &want, basetypes.ObjectAsOptions{})
@@ -131,19 +145,6 @@ func (a agentsACL[Role]) update(ctx context.Context, planned, prior types.Object
 		return prior
 	}
 	return a.sync(ctx, planned, diags)
-}
-
-func (a agentsACL[Role]) members(ctx context.Context, diags *diag.Diagnostics) (users, groups []uuid.UUID, ok bool) {
-	users, groups, err := a.get(ctx)
-	if err == nil {
-		return users, groups, true
-	}
-	detail := fmt.Sprintf("Unable to read %s access list, got error: %s", a.noun, err)
-	if isHTTPNotFound(err) {
-		detail += fmt.Sprintf("\n\nCoder returns 404 when the token cannot share the %s. Use a token for a user with the Owner or Organization Admin role.", a.noun)
-	}
-	diags.AddError("Client Error", detail)
-	return nil, nil, false
 }
 
 func (a agentsACL[Role]) roles(current []uuid.UUID, want []UUID) map[string]Role {

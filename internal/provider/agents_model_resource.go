@@ -384,7 +384,7 @@ func (r *AgentsModelResource) Read(ctx context.Context, req resource.ReadRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	acl := r.acl(organizationID, modelConfigID).read(ctx, &resp.Diagnostics)
+	acl := r.acl(organizationID, modelConfigID).read(ctx, state.ACL, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}

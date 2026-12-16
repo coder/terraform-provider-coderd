@@ -54,7 +54,7 @@ resource "coderd_agents_skill" "restricted" {
 
 ### Optional
 
-- `acl` (Attributes) Users and groups that can use this skill. Owners, organization admins and auditors can use every skill. Coder gives the organization's `Everyone` group access to new skills. Terraform removes the users and groups that `acl` does not list. Omit `acl` to leave the access list as it is. (see [below for nested schema](#nestedatt--acl))
+- `acl` (Attributes) Users and groups that can use this skill. Owners, organization admins and auditors can use every skill. Coder gives the organization's `Everyone` group access to new skills. Terraform removes the users and groups that `acl` does not list. Omit `acl` to leave the access list as it is. Reading and changing the list needs permission to share the skill, which owners and organization admins have. With a token that lacks it, Terraform keeps `acl` in state as it is and does not detect changes to the list. (see [below for nested schema](#nestedatt--acl))
 - `enabled` (Boolean) Whether the skill is turned on. Defaults to true.
 - `organization_id` (String) Organization ID that owns the skill. Defaults to the provider default organization ID.
 

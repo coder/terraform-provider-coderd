@@ -20,6 +20,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	"github.com/stretchr/testify/require"
@@ -525,6 +526,84 @@ func TestAccAgentsSkillResource(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					checkAgentsSkill(ctx, exp, org.ID, "deploy-v2", renamed, true, true),
 					checkAgentsSkillACL(ctx, exp, org.ID, "deploy-v2", justMember, nil),
+				),
+			},
+		},
+	})
+}
+
+// TestAccAgentsSkillResourceTokenCannotShare covers a token that can create,
+// read, update and delete skills, but not share them. Coder does not show
+// such a token the access list of a skill.
+func TestAccAgentsSkillResourceTokenCannotShare(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("Acceptance tests are disabled.")
+	}
+
+	ctx := t.Context()
+	// A custom role needs a license.
+	client := integration.StartCoder(ctx, t, "agents_skill_no_share_acc", integration.UseLicense)
+	exp := codersdk.NewExperimentalClient(client)
+	org := accDefaultOrganization(ctx, t, client)
+	if _, err := exp.OrganizationSkills(ctx, org.ID); isHTTPNotFound(err) {
+		t.Skip("deployment does not support organization skills")
+	}
+
+	const email, password = "skill-editor@coder.com", "SomeSecurePassword!"
+	editor, err := client.CreateUserWithOrgs(ctx, codersdk.CreateUserRequestWithOrgs{
+		Email:           email,
+		Username:        "skill-editor",
+		Password:        password,
+		UserLoginType:   codersdk.LoginTypePassword,
+		OrganizationIDs: []uuid.UUID{org.ID},
+	})
+	require.NoError(t, err, "create an organization member")
+	role, err := client.CreateOrganizationRole(ctx, codersdk.Role{
+		Name:           "skill-editor",
+		OrganizationID: org.ID.String(),
+		OrganizationPermissions: codersdk.CreatePermissions(map[codersdk.RBACResource][]codersdk.RBACAction{
+			codersdk.ResourceOrganizationSkill: {codersdk.ActionCreate, codersdk.ActionRead, codersdk.ActionUpdate, codersdk.ActionDelete},
+		}),
+	})
+	require.NoError(t, err, "create a role that cannot share skills")
+	_, err = client.UpdateOrganizationMemberRoles(ctx, org.ID, editor.ID.String(), codersdk.UpdateRoles{Roles: []string{role.Name}})
+	require.NoError(t, err, "give the member the role")
+	editorToken := accSessionToken(ctx, t, client, email, password)
+
+	config := func(token, content, extra string) string {
+		return testAgentsSkillConfig(client.URL.String(), token, "deploy", content, extra)
+	}
+	initial := testAgentsSkillContent("deploy", "", "Run the deploy checklist.")
+	edited := testAgentsSkillContent("deploy", "", "Run the deploy checklist, then post in #releases.")
+	editorOnly := fmt.Sprintf(`acl = {
+    users  = [%q]
+    groups = []
+  }`, editor.ID)
+	justEditor := []uuid.UUID{editor.ID}
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config(editorToken, initial, ""),
+				Check:  checkAgentsSkill(ctx, exp, org.ID, "deploy", initial, true, true),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(agentsSkillResourceAddr, tfjsonpath.New("acl"), knownvalue.Null()),
+				},
+			},
+			{
+				Config: config(client.SessionToken(), initial, editorOnly),
+				Check:  checkAgentsSkillACL(ctx, exp, org.ID, "deploy", justEditor, nil),
+			},
+			{
+				// State keeps the list that the token cannot read.
+				Config: config(editorToken, edited, editorOnly),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkAgentsSkill(ctx, exp, org.ID, "deploy", edited, true, true),
+					checkAgentsSkillACL(ctx, exp, org.ID, "deploy", justEditor, nil),
 				),
 			},
 		},

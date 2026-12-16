@@ -233,7 +233,7 @@ func (r *AgentsSkillResource) Read(ctx context.Context, req resource.ReadRequest
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read skill, got error: %s", err))
 		return
 	}
-	acl := r.acl(organizationID, skill.Name).read(ctx, &resp.Diagnostics)
+	acl := r.acl(organizationID, skill.Name).read(ctx, state.ACL, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}

@@ -74,6 +74,13 @@ func TestAgentsACLSync(t *testing.T) {
 			wantError: "Organization Admin",
 		},
 		{
+			name:      "OmittedAndReadFails",
+			getErr:    codersdk.NewError(http.StatusInternalServerError, codersdk.Response{Message: "Internal error."}),
+			planned:   types.ObjectUnknown(agentsACLAttrTypes),
+			want:      types.ObjectNull(agentsACLAttrTypes),
+			wantError: "Internal error.",
+		},
+		{
 			name:        "UpdateFails",
 			planned:     agentsACLValue(ids(userA), nil),
 			patchErr:    errors.New("user is not a member"),
@@ -162,4 +169,11 @@ func checkAgentsACL(addr string, users, groups []uuid.UUID, stored func() (users
 		return nil
 	})
 	return resource.ComposeAggregateTestCheckFunc(checks...)
+}
+
+func accSessionToken(ctx context.Context, t *testing.T, client *codersdk.Client, email, password string) string {
+	t.Helper()
+	resp, err := codersdk.New(client.URL).LoginWithPassword(ctx, codersdk.LoginWithPasswordRequest{Email: email, Password: password})
+	require.NoError(t, err, "log in as %s", email)
+	return resp.SessionToken
 }
