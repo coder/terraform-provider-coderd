@@ -200,11 +200,7 @@ func (d *UserDataSource) Read(ctx context.Context, req datasource.ReadRequest, r
 	data.Username = types.StringValue(user.Username)
 	data.Name = types.StringValue(user.Name)
 	data.Email = types.StringValue(user.Email)
-	roles := make([]attr.Value, 0, len(user.Roles))
-	for _, role := range user.Roles {
-		roles = append(roles, types.StringValue(role.Name))
-	}
-	data.Roles = types.SetValueMust(types.StringType, roles)
+	data.Roles = userRolesValue(user)
 	data.LoginType = types.StringValue(string(user.LoginType))
 	data.Suspended = types.BoolValue(user.Status == codersdk.UserStatusSuspended)
 	data.IsServiceAccount = types.BoolValue(user.IsServiceAccount)

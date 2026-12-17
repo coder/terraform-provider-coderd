@@ -7,10 +7,13 @@ import (
 	"testing"
 	"text/template"
 
+	"github.com/coder/coder/v2/codersdk"
 	"github.com/coder/terraform-provider-coderd/integration"
+	"github.com/google/uuid"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	"github.com/stretchr/testify/require"
@@ -51,6 +54,9 @@ func TestAccUserResource(t *testing.T) {
 	cfg5 := cfg4
 	cfg5.Roles = nil
 
+	cfg6 := cfg5
+	cfg6.Name = new("Example Unmanaged")
+
 	resource.Test(t, resource.TestCase{
 		IsUnitTest:               true,
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -77,7 +83,7 @@ func TestAccUserResource(t *testing.T) {
 				ImportState:       true,
 				ImportStateVerify: true,
 				// We can't pull the password from the API.
-				ImportStateVerifyIgnore: []string{"password", "roles"},
+				ImportStateVerifyIgnore: []string{"password"},
 			},
 			// ImportState by username
 			{
@@ -86,7 +92,7 @@ func TestAccUserResource(t *testing.T) {
 				ImportStateVerify: true,
 				ImportStateId:     "example",
 				// We can't pull the password from the API.
-				ImportStateVerifyIgnore: []string{"password", "roles"},
+				ImportStateVerifyIgnore: []string{"password"},
 			},
 			// Update and Read testing
 			{
@@ -125,6 +131,14 @@ func TestAccUserResource(t *testing.T) {
 					resource.TestCheckResourceAttr("coderd_user.test", "login_type", "github"),
 				),
 			},
+			// Roles left out of the config stay as they are through an update
+			{
+				Config: cfg6.String(t),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("coderd_user.test", "name", "Example Unmanaged"),
+					resource.TestCheckResourceAttr("coderd_user.test", "roles.#", "2"),
+				),
+			},
 			// Verify config drift via deletion is handled
 			{
 				Config: cfg4.String(t),
@@ -141,9 +155,6 @@ func TestAccUserResource(t *testing.T) {
 			// Unmanaged roles
 			{
 				Config: cfg5.String(t),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckNoResourceAttr("coderd_user.test", "roles"),
-				),
 			},
 		},
 	})
@@ -167,9 +178,68 @@ func TestAccUserResource(t *testing.T) {
 			Steps: []resource.TestStep{
 				{
 					Config: cfg.String(t),
+					ConfigStateChecks: []statecheck.StateCheck{
+						statecheck.ExpectKnownValue("coderd_user.test", tfjsonpath.New("roles"), knownvalue.SetSizeExact(0)),
+					},
+				},
+			},
+		})
+	})
+
+	// Coder rejects every role write aimed at the account that sends it, even
+	// one that changes nothing.
+	t.Run("OwnAccountOk", func(t *testing.T) {
+		const password = "SomeSecurePassword!"
+		applier, err := client.CreateUserWithOrgs(ctx, codersdk.CreateUserRequestWithOrgs{
+			Email:           "applier@coder.com",
+			Username:        "applier",
+			Password:        password,
+			UserLoginType:   codersdk.LoginTypePassword,
+			OrganizationIDs: []uuid.UUID{accDefaultOrganizationID(ctx, t, client)},
+		})
+		require.NoError(t, err)
+		_, err = client.UpdateUserRoles(ctx, applier.Username, codersdk.UpdateRoles{Roles: []string{"owner"}})
+		require.NoError(t, err)
+		login, err := codersdk.New(client.URL).LoginWithPassword(ctx, codersdk.LoginWithPasswordRequest{
+			Email:    applier.Email,
+			Password: password,
+		})
+		require.NoError(t, err)
+
+		cfg := testAccUserResourceConfig{
+			URL:       client.URL.String(),
+			Token:     login.SessionToken,
+			Username:  new(applier.Username),
+			Email:     new(applier.Email),
+			Roles:     new([]string{"owner"}),
+			LoginType: new("password"),
+		}
+		cfgRenamed := cfg
+		cfgRenamed.Name = new("Applier")
+		cfgFirstUser := cfgRenamed
+		cfgFirstUser.Token = client.SessionToken()
+
+		resource.Test(t, resource.TestCase{
+			IsUnitTest:               true,
+			PreCheck:                 func() { testAccPreCheck(t) },
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{
+					Config:             cfg.String(t),
+					ResourceName:       "coderd_user.test",
+					ImportState:        true,
+					ImportStatePersist: true,
+					ImportStateId:      applier.Username,
+				},
+				{
+					Config: cfgRenamed.String(t),
 					Check: resource.ComposeAggregateTestCheckFunc(
-						resource.TestCheckNoResourceAttr("coderd_user.test", "roles"),
+						resource.TestCheckResourceAttr("coderd_user.test", "name", "Applier"),
 					),
+				},
+				// An account cannot delete itself, so the first user destroys it.
+				{
+					Config: cfgFirstUser.String(t),
 				},
 			},
 		})
@@ -232,10 +302,9 @@ func TestAccUserResourceServiceAccount(t *testing.T) {
 			},
 			// Import by ID
 			{
-				ResourceName:            "coderd_user.test",
-				ImportState:             true,
-				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"roles"},
+				ResourceName:      "coderd_user.test",
+				ImportState:       true,
+				ImportStateVerify: true,
 			},
 			// No-op after import: Coder returns an empty email for service accounts,
 			// while config omits email. Optional+Computed plus UseStateForUnknown

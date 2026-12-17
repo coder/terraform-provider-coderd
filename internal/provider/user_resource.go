@@ -15,6 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -95,9 +96,13 @@ func (r *UserResource) Schema(ctx context.Context, req resource.SchemaRequest, r
 				},
 			},
 			"roles": schema.SetAttribute{
-				MarkdownDescription: "Roles assigned to the user. Valid roles are `owner`, `template-admin`, `user-admin`, and `auditor`. If `null`, roles will not be managed by Terraform. This attribute must be null if the user is an OIDC user and role sync is configured",
+				MarkdownDescription: "Roles assigned to the user. Valid roles are `owner`, `template-admin`, `user-admin`, and `auditor`. If `null`, roles will not be managed by Terraform, and this attribute reports the roles the user has. This attribute must be null if the user is an OIDC user and role sync is configured",
 				Optional:            true,
+				Computed:            true,
 				ElementType:         types.StringType,
+				PlanModifiers: []planmodifier.Set{
+					setplanmodifier.UseStateForUnknown(),
+				},
 				Validators: []validator.Set{
 					setvalidator.ValueStringsAre(
 						stringvalidator.OneOf("owner", "template-admin", "user-admin", "auditor"),
@@ -265,7 +270,9 @@ func (r *UserResource) Create(ctx context.Context, req resource.CreateRequest, r
 	tflog.Info(ctx, "successfully updated user profile")
 	data.Name = types.StringValue(user.Name)
 
-	if !data.Roles.IsNull() {
+	if data.Roles.IsUnknown() {
+		data.Roles = userRolesValue(user)
+	} else {
 		var roles []string
 		resp.Diagnostics.Append(
 			data.Roles.ElementsAs(ctx, &roles, false)...,
@@ -323,13 +330,7 @@ func (r *UserResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 	data.Email = types.StringValue(user.Email)
 	data.Name = types.StringValue(user.Name)
 	data.Username = types.StringValue(user.Username)
-	if !data.Roles.IsNull() {
-		roles := make([]attr.Value, 0, len(user.Roles))
-		for _, role := range user.Roles {
-			roles = append(roles, types.StringValue(role.Name))
-		}
-		data.Roles = types.SetValueMust(types.StringType, roles)
-	}
+	data.Roles = userRolesValue(user)
 	data.LoginType = types.StringValue(string(user.LoginType))
 	data.Suspended = types.BoolValue(user.Status == codersdk.UserStatusSuspended)
 	data.IsServiceAccount = types.BoolValue(user.IsServiceAccount)
@@ -369,10 +370,11 @@ func (r *UserResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 }
 
 func (r *UserResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var data UserResourceModel
+	var data, state UserResourceModel
 
 	// Read Terraform plan data into the model
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 
 	if resp.Diagnostics.HasError() {
 		return
@@ -409,7 +411,7 @@ func (r *UserResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	data.Name = name
 	tflog.Info(ctx, "successfully updated user profile")
 
-	if !data.Roles.IsNull() {
+	if !data.Roles.Equal(state.Roles) {
 		var roles []string
 		resp.Diagnostics.Append(
 			data.Roles.ElementsAs(ctx, &roles, false)...,
@@ -477,6 +479,14 @@ func (r *UserResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 		return
 	}
 	tflog.Info(ctx, "successfully deleted user")
+}
+
+func userRolesValue(user codersdk.User) types.Set {
+	roles := make([]attr.Value, 0, len(user.Roles))
+	for _, role := range user.Roles {
+		roles = append(roles, types.StringValue(role.Name))
+	}
+	return types.SetValueMust(types.StringType, roles)
 }
 
 // Req.ID can be either a UUID or a username.
