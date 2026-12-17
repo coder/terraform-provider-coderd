@@ -255,7 +255,7 @@ func (r *OrganizationMemberResource) Delete(ctx context.Context, req resource.De
 
 	if adopted == nil {
 		err := r.data.Client.DeleteOrganizationMember(ctx, orgID, userID.String())
-		if err != nil {
+		if err != nil && !isNotFound(err) {
 			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to remove user %s from organization %s, got error: %s", userID, orgID, err))
 		}
 		return
@@ -266,7 +266,10 @@ func (r *OrganizationMemberResource) Delete(ctx context.Context, req resource.De
 		"user_id":         userID.String(),
 	})
 	if managesRoles != nil && len(state.Roles.Elements()) > 0 {
-		r.setRoles(ctx, orgID, userID, types.SetValueMust(types.StringType, []attr.Value{}), &resp.Diagnostics)
+		_, err := r.data.Client.UpdateOrganizationMemberRoles(ctx, orgID, userID.String(), codersdk.UpdateRoles{Roles: []string{}})
+		if err != nil && !isNotFound(err) {
+			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to remove the roles of user %s in organization %s, got error: %s", userID, orgID, err))
+		}
 	}
 }
 

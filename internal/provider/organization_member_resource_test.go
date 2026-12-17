@@ -201,7 +201,10 @@ type fakeOrganizationMembers struct {
 	// roles holds the roles of each member, by "<organization>/members/<user>".
 	roles       map[string][]string
 	rejectRoles bool
-	writes      []string
+	// leavesBeforeWrite removes the membership just before each PUT and DELETE
+	// arrives, as when the user leaves the organization after Terraform's refresh.
+	leavesBeforeWrite bool
+	writes            []string
 }
 
 func newFakeOrganizationMembers(t *testing.T) *fakeOrganizationMembers {
@@ -222,6 +225,9 @@ func (f *fakeOrganizationMembers) handle(w http.ResponseWriter, r *http.Request)
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.leavesBeforeWrite && (r.Method == http.MethodPut || r.Method == http.MethodDelete) {
+		delete(f.roles, key)
+	}
 	roles, isMember := f.roles[key]
 	notFound := func() {
 		writeJSON(w, http.StatusNotFound, codersdk.Response{Message: "Not Found."})
@@ -407,6 +413,31 @@ resource "coderd_organization_member" "test" {
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
 				Check: check(f, nil, orgA),
+			},
+		)
+	})
+
+	t.Run("NewMemberLeftBeforeDestroy", func(t *testing.T) {
+		f := newFakeOrganizationMembers(t)
+		f.leavesBeforeWrite = true
+		test(t,
+			check(f, []string{"POST " + orgA.String(), "DELETE " + orgA.String()}),
+			resource.TestStep{
+				Config: cfg(f, orgA, ""),
+				Check:  check(f, []string{"POST " + orgA.String()}, orgA),
+			},
+		)
+	})
+
+	t.Run("ExistingMemberLeftBeforeDestroy", func(t *testing.T) {
+		f := newFakeOrganizationMembers(t)
+		f.set(orgA, user, "organization-auditor")
+		f.leavesBeforeWrite = true
+		test(t,
+			check(f, []string{"PUT " + orgA.String() + " []"}),
+			resource.TestStep{
+				Config: cfg(f, orgA, `roles = ["organization-auditor"]`),
+				Check:  check(f, nil, orgA),
 			},
 		)
 	})
