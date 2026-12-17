@@ -4,11 +4,14 @@ page_title: "coderd_user Resource - terraform-provider-coderd"
 subcategory: "Identity & Access Management"
 description: |-
   A user on the Coder deployment.
+  Coder adds a new user to the deployment's default organization.
 ---
 
 # coderd_user (Resource)
 
 A user on the Coder deployment.
+
+Coder adds a new user to the deployment's default organization.
 
 ## Example Usage
 

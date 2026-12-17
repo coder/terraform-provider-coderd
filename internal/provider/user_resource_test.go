@@ -1,8 +1,10 @@
 package provider
 
 import (
+	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"text/template"
@@ -254,10 +256,33 @@ func TestAccUserResourceServiceAccount(t *testing.T) {
 	ctx := t.Context()
 	// Service accounts are a Premium feature, so a licensed deployment is required.
 	client := integration.StartCoder(ctx, t, "user_service_account_acc", integration.UseLicense)
+	defaultOrg, err := client.OrganizationByName(ctx, codersdk.DefaultOrganization)
+	require.NoError(t, err)
+
+	// The provider runs as an owner who is not a member of the deployment's
+	// default organization.
+	otherOrg, err := client.CreateOrganization(ctx, codersdk.CreateOrganizationRequest{Name: "tf-acc-other"})
+	require.NoError(t, err)
+	applier, err := client.CreateUserWithOrgs(ctx, codersdk.CreateUserRequestWithOrgs{
+		Email:           "applier@coder.com",
+		Username:        "applier",
+		Password:        "SomeSecurePassword!",
+		UserLoginType:   codersdk.LoginTypePassword,
+		OrganizationIDs: []uuid.UUID{otherOrg.ID},
+	})
+	require.NoError(t, err)
+	_, err = client.UpdateUserRoles(ctx, applier.ID.String(), codersdk.UpdateRoles{Roles: []string{codersdk.RoleOwner}})
+	require.NoError(t, err)
+	applierClient := codersdk.New(client.URL)
+	login, err := applierClient.LoginWithPassword(ctx, codersdk.LoginWithPasswordRequest{
+		Email:    "applier@coder.com",
+		Password: "SomeSecurePassword!",
+	})
+	require.NoError(t, err)
 
 	cfg := testAccUserResourceConfig{
 		URL:              client.URL.String(),
-		Token:            client.SessionToken(),
+		Token:            login.SessionToken,
 		Username:         new("service-account"),
 		Name:             new("Service Account"),
 		Roles:            new([]string{"template-admin"}),
@@ -298,6 +323,17 @@ func TestAccUserResourceServiceAccount(t *testing.T) {
 					resource.TestCheckResourceAttr("coderd_user.test", "email", ""),
 					resource.TestCheckResourceAttr("coderd_user.test", "roles.#", "1"),
 					resource.TestCheckTypeSetElemAttr("coderd_user.test", "roles.*", "template-admin"),
+					// Coder adds a new user to the deployment's default organization.
+					func(*terraform.State) error {
+						user, err := client.User(ctx, "service-account")
+						if err != nil {
+							return err
+						}
+						if !slices.Equal(user.OrganizationIDs, []uuid.UUID{defaultOrg.ID}) {
+							return fmt.Errorf("expected the user to be a member of organization %s only, got %v", defaultOrg.ID, user.OrganizationIDs)
+						}
+						return nil
+					},
 				),
 			},
 			// Import by ID
@@ -321,6 +357,10 @@ func TestAccUserResourceServiceAccount(t *testing.T) {
 			// "(known after apply)" — the email attribute's UseStateForUnknown
 			// modifier preserves the prior state value across unrelated updates.
 			{
+				// A user who has left every organization can still be read and updated.
+				PreConfig: func() {
+					require.NoError(t, client.DeleteOrganizationMember(ctx, defaultOrg.ID, "service-account"))
+				},
 				Config: cfgRenamed.String(t),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{

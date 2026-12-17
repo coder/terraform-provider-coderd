@@ -27,8 +27,13 @@ Destroying this resource removes the budget. Future requests from members of the
 ## Example Usage
 
 ```terraform
+data "coderd_organization" "default" {
+  is_default = true
+}
+
 resource "coderd_group" "engineering" {
-  name = "engineering"
+  organization_id = data.coderd_organization.default.id
+  name            = "engineering"
 }
 
 resource "coderd_ai_group_budget" "engineering" {

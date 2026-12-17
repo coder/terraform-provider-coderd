@@ -341,12 +341,11 @@ func (r *TemplateResource) Schema(ctx context.Context, req resource.SchemaReques
 				},
 			},
 			"organization_id": schema.StringAttribute{
-				MarkdownDescription: "The ID of the organization. Defaults to the provider's default organization",
+				MarkdownDescription: "The ID of the organization that owns the template.",
 				CustomType:          UUIDType,
-				Optional:            true,
-				Computed:            true,
+				Required:            true,
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplaceIfConfigured(),
+					stringplanmodifier.RequiresReplace(),
 				},
 			},
 			"icon": schema.StringAttribute{
@@ -595,10 +594,6 @@ func (r *TemplateResource) Create(ctx context.Context, req resource.CreateReques
 	// enforced at plan-time by versionsPlanModifier.PlanModifyList, so it
 	// doesn't need to be repeated here.
 
-	if data.OrganizationID.IsUnknown() {
-		data.OrganizationID = UUIDValue(r.data.DefaultOrganizationID)
-	}
-
 	if data.DisplayName.IsUnknown() {
 		data.DisplayName = data.Name
 	}
@@ -786,10 +781,6 @@ func (r *TemplateResource) Update(ctx context.Context, req resource.UpdateReques
 	resp.Diagnostics.Append(req.State.Get(ctx, &curState)...)
 	if resp.Diagnostics.HasError() {
 		return
-	}
-
-	if newState.OrganizationID.IsUnknown() {
-		newState.OrganizationID = UUIDValue(r.data.DefaultOrganizationID)
 	}
 
 	if newState.DisplayName.IsUnknown() {

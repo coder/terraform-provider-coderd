@@ -17,9 +17,8 @@ import (
 func newTestConfigType() tftypes.Object {
 	return tftypes.Object{
 		AttributeTypes: map[string]tftypes.Type{
-			"url":                     tftypes.String,
-			"token":                   tftypes.String,
-			"default_organization_id": tftypes.String,
+			"url":   tftypes.String,
+			"token": tftypes.String,
 			"headers": tftypes.Map{
 				ElementType: tftypes.String,
 			},
@@ -77,9 +76,8 @@ func TestProviderHeaders_HCLConfig(t *testing.T) {
 	defer srv.Close()
 
 	cfgVal := tftypes.NewValue(newTestConfigType(), map[string]tftypes.Value{
-		"url":                     tftypes.NewValue(tftypes.String, srv.URL),
-		"token":                   tftypes.NewValue(tftypes.String, "test-token"),
-		"default_organization_id": tftypes.NewValue(tftypes.String, nil),
+		"url":   tftypes.NewValue(tftypes.String, srv.URL),
+		"token": tftypes.NewValue(tftypes.String, "test-token"),
 		"headers": tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{
 			"X-Custom-Header":          tftypes.NewValue(tftypes.String, "custom-value"),
 			"X-Coder-Bypass-Ratelimit": tftypes.NewValue(tftypes.String, "true"),
@@ -102,10 +100,9 @@ func TestProviderHeaders_EnvVar(t *testing.T) {
 	t.Setenv("CODER_HEADER", "X-Env-Header=env-value,X-Another=second-value")
 
 	cfgVal := tftypes.NewValue(newTestConfigType(), map[string]tftypes.Value{
-		"url":                     tftypes.NewValue(tftypes.String, srv.URL),
-		"token":                   tftypes.NewValue(tftypes.String, "test-token"),
-		"default_organization_id": tftypes.NewValue(tftypes.String, nil),
-		"headers":                 tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+		"url":     tftypes.NewValue(tftypes.String, srv.URL),
+		"token":   tftypes.NewValue(tftypes.String, "test-token"),
+		"headers": tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 	})
 
 	configureProvider(t, cfgVal)
@@ -124,9 +121,8 @@ func TestProviderHeaders_HCLOverridesEnv(t *testing.T) {
 	t.Setenv("CODER_HEADER", "X-Env-Header=should-not-appear")
 
 	cfgVal := tftypes.NewValue(newTestConfigType(), map[string]tftypes.Value{
-		"url":                     tftypes.NewValue(tftypes.String, srv.URL),
-		"token":                   tftypes.NewValue(tftypes.String, "test-token"),
-		"default_organization_id": tftypes.NewValue(tftypes.String, nil),
+		"url":   tftypes.NewValue(tftypes.String, srv.URL),
+		"token": tftypes.NewValue(tftypes.String, "test-token"),
 		"headers": tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{
 			"X-HCL-Header": tftypes.NewValue(tftypes.String, "hcl-wins"),
 		}),
@@ -147,10 +143,9 @@ func TestProviderHeaders_InvalidEnvVar(t *testing.T) {
 	t.Setenv("CODER_HEADER", "malformed-no-equals")
 
 	cfgVal := tftypes.NewValue(newTestConfigType(), map[string]tftypes.Value{
-		"url":                     tftypes.NewValue(tftypes.String, srv.URL),
-		"token":                   tftypes.NewValue(tftypes.String, "test-token"),
-		"default_organization_id": tftypes.NewValue(tftypes.String, nil),
-		"headers":                 tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+		"url":     tftypes.NewValue(tftypes.String, srv.URL),
+		"token":   tftypes.NewValue(tftypes.String, "test-token"),
+		"headers": tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 	})
 
 	configResp := configureProvider(t, cfgVal)
@@ -174,10 +169,9 @@ func TestProviderHeaders_NoHeaders(t *testing.T) {
 	defer srv.Close()
 
 	cfgVal := tftypes.NewValue(newTestConfigType(), map[string]tftypes.Value{
-		"url":                     tftypes.NewValue(tftypes.String, srv.URL),
-		"token":                   tftypes.NewValue(tftypes.String, "test-token"),
-		"default_organization_id": tftypes.NewValue(tftypes.String, nil),
-		"headers":                 tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+		"url":     tftypes.NewValue(tftypes.String, srv.URL),
+		"token":   tftypes.NewValue(tftypes.String, "test-token"),
+		"headers": tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 	})
 
 	configureProvider(t, cfgVal)

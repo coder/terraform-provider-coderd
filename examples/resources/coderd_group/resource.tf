@@ -13,9 +13,14 @@ resource "coderd_user" "coder2" {
   email    = "coder2@coder.com"
 }
 
+data "coderd_organization" "default" {
+  is_default = true
+}
+
 // Add two users to the group by their ID.
 resource "coderd_group" "group1" {
-  name = "group1"
+  organization_id = data.coderd_organization.default.id
+  name            = "group1"
   members = [
     coderd_user.coder1.id,
     coderd_user.coder2.id

@@ -82,7 +82,6 @@ func TestAgentsModelOrganizationRequiresReplace(t *testing.T) {
 		// Adopting an organization into legacy state is an in-place update.
 		{"adopt legacy state", types.StringValue(uuid.NewString()), types.StringNull(), false},
 		{"change organization", types.StringValue(uuid.NewString()), types.StringValue(uuid.NewString()), true},
-		{"unset from config", types.StringNull(), types.StringValue(uuid.NewString()), false},
 		{"unknown config", types.StringUnknown(), types.StringValue(uuid.NewString()), true},
 	}
 	for _, tt := range tests {
@@ -110,23 +109,23 @@ func TestAgentsModelCreateDiag(t *testing.T) {
 		wantNotContains []string
 	}{
 		{
-			name:        "supported endpoint identifies invalid organization",
-			probeStatus: http.StatusOK,
-			wantSummary: "Invalid Agents Model Organization",
+			name:         "missing organization identifies invalid organization",
+			probeStatus:  http.StatusNotFound,
+			probeMessage: "organization not found",
+			wantSummary:  "Invalid Agents Model Organization",
 			wantContains: []string{
-				"target organization not found",
+				"create endpoint not found",
+				"organization not found",
 				"may not exist or the token may not have access",
 			},
 			wantNotContains: []string{agentsModelMinVersion},
 		},
 		{
-			name:         "probe 404 identifies unsupported endpoint",
-			probeStatus:  http.StatusNotFound,
-			probeMessage: "endpoint not found",
-			wantSummary:  "Agents Model Endpoint Unavailable",
+			name:        "available organization identifies unsupported endpoint",
+			probeStatus: http.StatusOK,
+			wantSummary: "Agents Model Endpoint Unavailable",
 			wantContains: []string{
-				"target organization not found",
-				"endpoint not found",
+				"create endpoint not found",
 				agentsModelMinVersion,
 			},
 		},
@@ -136,7 +135,7 @@ func TestAgentsModelCreateDiag(t *testing.T) {
 			probeMessage: "probe failed",
 			wantSummary:  "Client Error",
 			wantContains: []string{
-				"target organization not found",
+				"create endpoint not found",
 				"probe failed",
 				"unable to determine whether the endpoint is supported",
 			},
@@ -148,20 +147,19 @@ func TestAgentsModelCreateDiag(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			targetOrganizationID := uuid.New()
-			defaultOrganizationID := uuid.New()
-			targetEndpoint := fmt.Sprintf("/api/v2/organizations/%s/chats/models", targetOrganizationID)
-			probeEndpoint := fmt.Sprintf("/api/v2/organizations/%s/chats/models", defaultOrganizationID)
+			organizationID := uuid.New()
+			organizationEndpoint := fmt.Sprintf("/api/v2/organizations/%s", organizationID)
+			createEndpoint := organizationEndpoint + "/chats/models"
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
-				case req.Method == http.MethodPost && req.URL.Path == targetEndpoint:
+				case req.Method == http.MethodPost && req.URL.Path == createEndpoint:
 					w.WriteHeader(http.StatusNotFound)
-					require.NoError(t, json.NewEncoder(w).Encode(codersdk.Response{Message: "target organization not found"}))
-				case req.Method == http.MethodGet && req.URL.Path == probeEndpoint:
+					require.NoError(t, json.NewEncoder(w).Encode(codersdk.Response{Message: "create endpoint not found"}))
+				case req.Method == http.MethodGet && req.URL.Path == organizationEndpoint:
 					w.WriteHeader(tt.probeStatus)
 					if tt.probeStatus == http.StatusOK {
-						require.NoError(t, json.NewEncoder(w).Encode(codersdk.OrganizationChatModelsResponse{}))
+						require.NoError(t, json.NewEncoder(w).Encode(codersdk.Organization{}))
 						return
 					}
 					require.NoError(t, json.NewEncoder(w).Encode(codersdk.Response{Message: tt.probeMessage}))
@@ -173,18 +171,15 @@ func TestAgentsModelCreateDiag(t *testing.T) {
 
 			srvURL, err := url.Parse(srv.URL)
 			require.NoError(t, err)
-			r := &AgentsModelResource{data: &CoderdProviderData{
-				Client:                codersdk.New(srvURL),
-				DefaultOrganizationID: defaultOrganizationID,
-			}}
+			r := &AgentsModelResource{data: &CoderdProviderData{Client: codersdk.New(srvURL)}}
 
-			_, createErr := r.experimentalClient().CreateChatModel(t.Context(), targetOrganizationID, codersdk.CreateChatModelRequest{})
+			_, createErr := r.experimentalClient().CreateChatModel(t.Context(), organizationID, codersdk.CreateChatModelRequest{})
 			require.Error(t, createErr)
 
-			diags := r.agentsModelCreateDiag(t.Context(), targetOrganizationID, createErr)
+			diags := r.agentsModelCreateDiag(t.Context(), organizationID, createErr)
 			require.Len(t, diags, 1)
 			require.Equal(t, tt.wantSummary, diags[0].Summary())
-			for _, want := range append(tt.wantContains, targetOrganizationID.String(), "Original error") {
+			for _, want := range append(tt.wantContains, organizationID.String(), "Original error") {
 				require.Contains(t, diags[0].Detail(), want)
 			}
 			for _, notWant := range tt.wantNotContains {
@@ -681,8 +676,8 @@ func TestAgentsModelConfigNoDroppedKeysValidator(t *testing.T) {
 func TestAgentsModelResourceValidationDefersUnknownConfig(t *testing.T) {
 	t.Parallel()
 
-	// PlanOnly reaches provider Configure(), which fetches the current user
-	// and entitlements, so use a mock server instead of an unreachable URL.
+	// PlanOnly reaches provider Configure(), which fetches entitlements, so
+	// use a mock server instead of an unreachable URL.
 	srv := newMockServer(nil)
 	defer srv.Close()
 
@@ -696,9 +691,10 @@ variable "ai_provider_id" {
 }
 
 resource "coderd_agents_model" "sonnet" {
-  ai_provider_id = var.ai_provider_id
-  model          = "claude-3-5-sonnet-20241022"
-  context_limit  = 200000
+  organization_id = "00000000-0000-0000-0000-000000000002"
+  ai_provider_id  = var.ai_provider_id
+  model           = "claude-3-5-sonnet-20241022"
+  context_limit   = 200000
 }
 `
 	resource.Test(t, resource.TestCase{
@@ -726,9 +722,10 @@ resource "terraform_data" "group" {
 }
 
 resource "coderd_agents_model" "sonnet" {
-  ai_provider_id = "` + uuid.NewString() + `"
-  model          = "claude-3-5-sonnet-20241022"
-  context_limit  = 200000
+  organization_id = "00000000-0000-0000-0000-000000000002"
+  ai_provider_id  = "` + uuid.NewString() + `"
+  model           = "claude-3-5-sonnet-20241022"
+  context_limit   = 200000
   acl = {
     users  = []
     groups = [terraform_data.group.output]
@@ -756,9 +753,10 @@ func TestAgentsModelResourceACLRequiresBothLists(t *testing.T) {
 }
 
 resource "coderd_agents_model" "sonnet" {
-  ai_provider_id = "` + uuid.NewString() + `"
-  model          = "claude-3-5-sonnet-20241022"
-  context_limit  = 200000
+  organization_id = "00000000-0000-0000-0000-000000000002"
+  ai_provider_id  = "` + uuid.NewString() + `"
+  model           = "claude-3-5-sonnet-20241022"
+  context_limit   = 200000
   acl = {
     groups = []
   }
@@ -773,8 +771,8 @@ resource "coderd_agents_model" "sonnet" {
 func TestAgentsModelResourcePlanDefersUnknownOrganizationID(t *testing.T) {
 	t.Parallel()
 
-	// PlanOnly reaches provider Configure(), which fetches the current user
-	// and entitlements, so use a mock server instead of an unreachable URL.
+	// PlanOnly reaches provider Configure(), which fetches entitlements, so
+	// use a mock server instead of an unreachable URL.
 	srv := newMockServer(nil)
 	defer srv.Close()
 
@@ -978,10 +976,15 @@ provider "coderd" {
   token = %q
 }
 
+data "coderd_organization" "default" {
+  is_default = true
+}
+
 resource "coderd_agents_model" "gpt" {
-  ai_provider_id = %q
-  model          = "gpt-5"
-  context_limit  = 200000
+  organization_id = data.coderd_organization.default.id
+  ai_provider_id  = %q
+  model           = "gpt-5"
+  context_limit   = 200000
 
   model_config = jsonencode({
     temperature = 0.70
@@ -1057,10 +1060,15 @@ provider "coderd" {
   token = %q
 }
 
+data "coderd_organization" "default" {
+  is_default = true
+}
+
 resource "coderd_agents_model" "sonnet" {
-  ai_provider_id = %q
-  model          = "claude-3-5-sonnet-20241022"
-  context_limit  = 200000
+  organization_id = data.coderd_organization.default.id
+  ai_provider_id  = %q
+  model           = "claude-3-5-sonnet-20241022"
+  context_limit   = 200000
 
   model_config = %s
 }
@@ -1117,10 +1125,15 @@ provider "coderd" {
   token = %q
 }
 
+data "coderd_organization" "default" {
+  is_default = true
+}
+
 resource "coderd_agents_model" "sonnet" {
-  ai_provider_id = %q
-  model          = "claude-3-5-sonnet-20241022"
-  context_limit  = 200000
+  organization_id = data.coderd_organization.default.id
+  ai_provider_id  = %q
+  model           = "claude-3-5-sonnet-20241022"
+  context_limit   = 200000
 
   model_config = jsonencode({})
 }
@@ -1206,10 +1219,15 @@ provider "coderd" {
   token = %q
 }
 
+data "coderd_organization" "default" {
+  is_default = true
+}
+
 resource "coderd_agents_model" "sonnet" {
-  ai_provider_id = %q
-  model          = "claude-3-5-sonnet-20241022"
-  context_limit  = %d
+  organization_id = data.coderd_organization.default.id
+  ai_provider_id  = %q
+  model           = "claude-3-5-sonnet-20241022"
+  context_limit   = %d
 }
 `, client.URL.String(), client.SessionToken(), providerID, contextLimit)
 	}
@@ -1286,10 +1304,15 @@ provider "coderd" {
   token = %q
 }
 
+data "coderd_organization" "default" {
+  is_default = true
+}
+
 resource "coderd_agents_model" "sonnet" {
-  ai_provider_id = %q
-  model          = "claude-3-5-sonnet-20241022"
-  context_limit  = 200000
+  organization_id = data.coderd_organization.default.id
+  ai_provider_id  = %q
+  model           = "claude-3-5-sonnet-20241022"
+  context_limit   = 200000
   %s
 }
 `, client.URL.String(), client.SessionToken(), aiProvider.ID.String(), acl)
@@ -1665,8 +1688,8 @@ func fakeChatModelServer(t *testing.T, orgID uuid.UUID, model codersdk.ChatModel
 	modelPath := fmt.Sprintf("/api/v2/organizations/%s/chats/models/%s", orgID, model.ID)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		// Configure fetches the current user and entitlements; the user
-		// payload decodes acceptably for both.
+		// Configure fetches entitlements; the user payload decodes
+		// acceptably for it.
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"id":"%s","username":"admin","organization_ids":["%s"]}`, uuid.NewString(), orgID)
 	})
@@ -1808,8 +1831,8 @@ func TestAgentsModelUnknownOrganizationReplacement(t *testing.T) {
 	var deletedFromA, createdInB atomic.Bool
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-		// Configure fetches the current user and entitlements; the user
-		// payload decodes acceptably for both.
+		// Configure fetches entitlements; the user payload decodes
+		// acceptably for it.
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"id":"%s","username":"admin","organization_ids":["%s"]}`, uuid.NewString(), orgA)
 	})

@@ -103,12 +103,11 @@ func (r *GroupResource) Schema(ctx context.Context, req resource.SchemaRequest, 
 				Default:             int32default.StaticInt32(0),
 			},
 			"organization_id": schema.StringAttribute{
-				MarkdownDescription: "The organization ID that the group belongs to. Defaults to the provider default organization ID.",
+				MarkdownDescription: "The organization ID that the group belongs to.",
 				CustomType:          UUIDType,
-				Optional:            true,
-				Computed:            true,
+				Required:            true,
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplaceIfConfigured(),
+					stringplanmodifier.RequiresReplace(),
 				},
 			},
 			"members": schema.SetAttribute{
@@ -156,11 +155,6 @@ func (r *GroupResource) Create(ctx context.Context, req resource.CreateRequest, 
 	}
 
 	client := r.data.Client
-
-	if data.OrganizationID.IsUnknown() {
-		data.OrganizationID = UUIDValue(r.data.DefaultOrganizationID)
-	}
-
 	orgID := data.OrganizationID.ValueUUID()
 
 	tflog.Info(ctx, "creating group")
@@ -254,9 +248,6 @@ func (r *GroupResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	}
 
 	client := r.data.Client
-	if data.OrganizationID.IsUnknown() {
-		data.OrganizationID = UUIDValue(r.data.DefaultOrganizationID)
-	}
 	groupID := data.ID.ValueUUID()
 
 	group, err := client.Group(ctx, groupID, codersdk.GroupRequest{})

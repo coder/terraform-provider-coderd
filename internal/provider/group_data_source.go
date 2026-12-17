@@ -76,10 +76,15 @@ func (d *GroupDataSource) Schema(ctx context.Context, req datasource.SchemaReque
 				Validators:          []validator.String{},
 			},
 			"organization_id": schema.StringAttribute{
-				MarkdownDescription: "The organization ID that the group belongs to. This field will be populated if an ID is supplied. Defaults to the provider default organization ID.",
+				MarkdownDescription: "The organization ID that the group belongs to. Required when retrieving the group by name. This field will be populated if an ID is supplied.",
 				CustomType:          UUIDType,
 				Optional:            true,
 				Computed:            true,
+				Validators: []validator.String{
+					stringvalidator.AtLeastOneOf(path.Expressions{
+						path.MatchRoot("id"),
+					}...),
+				},
 			},
 			"display_name": schema.StringAttribute{
 				Computed: true,
@@ -170,10 +175,6 @@ func (d *GroupDataSource) Read(ctx context.Context, req datasource.ReadRequest, 
 	}
 
 	client := d.data.Client
-
-	if data.OrganizationID.IsNull() {
-		data.OrganizationID = UUIDValue(d.data.DefaultOrganizationID)
-	}
 
 	var (
 		group codersdk.Group

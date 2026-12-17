@@ -94,12 +94,6 @@ func (f *fakeCoderd) handle(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 
 	switch {
-	case r.URL.Path == "/api/v2/users/me":
-		writeJSON(w, http.StatusOK, map[string]any{
-			"id":               "00000000-0000-0000-0000-000000000001",
-			"username":         "admin",
-			"organization_ids": []string{"00000000-0000-0000-0000-000000000002"},
-		})
 	case r.URL.Path == "/api/v2/entitlements":
 		writeJSON(w, http.StatusOK, codersdk.Entitlements{
 			Features: map[codersdk.FeatureName]codersdk.Feature{},

@@ -157,9 +157,10 @@ func TestTemplateResourceACLRoleSchemaValidation(t *testing.T) {
 
 	directory := "."
 	cfg := testAccTemplateResourceConfig{
-		URL:   "http://127.0.0.1",
-		Token: "test-token",
-		Name:  new("example-template"),
+		URL:            "http://127.0.0.1",
+		Token:          "test-token",
+		OrganizationID: new(uuid.NewString()),
+		Name:           new("example-template"),
 		Versions: new([]testAccTemplateVersionConfig{
 			{
 				Directory: &directory,
@@ -193,10 +194,11 @@ func TestTemplateResourceDescriptionSchemaValidation(t *testing.T) {
 
 	directory := "."
 	cfg := testAccTemplateResourceConfig{
-		URL:         "http://127.0.0.1",
-		Token:       "test-token",
-		Name:        new("example-template"),
-		Description: new(strings.Repeat("a", 128)),
+		URL:            "http://127.0.0.1",
+		Token:          "test-token",
+		OrganizationID: new(uuid.NewString()),
+		Name:           new("example-template"),
+		Description:    new(strings.Repeat("a", 128)),
 		Versions: new([]testAccTemplateVersionConfig{
 			{
 				Directory: &directory,
@@ -240,9 +242,10 @@ func TestAccTemplateResource(t *testing.T) {
 
 	t.Run("BasicUsage", func(t *testing.T) {
 		cfg1 := testAccTemplateResourceConfig{
-			URL:   client.URL.String(),
-			Token: client.SessionToken(),
-			Name:  new("example-template"),
+			URL:            client.URL.String(),
+			Token:          client.SessionToken(),
+			OrganizationID: new(accDefaultOrganizationID(ctx, t, client).String()),
+			Name:           new("example-template"),
 			Versions: new([]testAccTemplateVersionConfig{
 				{
 					// Auto-generated version name
@@ -449,9 +452,10 @@ func TestAccTemplateResource(t *testing.T) {
 
 	t.Run("IdenticalVersions", func(t *testing.T) {
 		cfg1 := testAccTemplateResourceConfig{
-			URL:   client.URL.String(),
-			Token: client.SessionToken(),
-			Name:  new("example-template2"),
+			URL:            client.URL.String(),
+			Token:          client.SessionToken(),
+			OrganizationID: new(accDefaultOrganizationID(ctx, t, client).String()),
+			Name:           new("example-template2"),
 			Versions: new([]testAccTemplateVersionConfig{
 				{
 					// Auto-generated version name
@@ -578,9 +582,10 @@ func TestAccTemplateResource(t *testing.T) {
 
 	t.Run("AutoGenNameUpdateTFVars", func(t *testing.T) {
 		cfg1 := testAccTemplateResourceConfig{
-			URL:   client.URL.String(),
-			Token: client.SessionToken(),
-			Name:  new("example-template3"),
+			URL:            client.URL.String(),
+			Token:          client.SessionToken(),
+			OrganizationID: new(accDefaultOrganizationID(ctx, t, client).String()),
+			Name:           new("example-template3"),
 			Versions: new([]testAccTemplateVersionConfig{
 				{
 					// Auto-generated version name
@@ -631,9 +636,10 @@ func TestAccTemplateResource(t *testing.T) {
 
 	t.Run("CreateWithNoActiveVersionErrors", func(t *testing.T) {
 		cfg1 := testAccTemplateResourceConfig{
-			URL:   client.URL.String(),
-			Token: client.SessionToken(),
-			Name:  new("example-template"),
+			URL:            client.URL.String(),
+			Token:          client.SessionToken(),
+			OrganizationID: new(accDefaultOrganizationID(ctx, t, client).String()),
+			Name:           new("example-template"),
 			Versions: new([]testAccTemplateVersionConfig{
 				{
 					// Auto-generated version name
@@ -665,9 +671,10 @@ func TestAccTemplateResource(t *testing.T) {
 
 	t.Run("AmbiguousActiveVersionResolvedByModifying", func(t *testing.T) {
 		cfg1 := testAccTemplateResourceConfig{
-			URL:   client.URL.String(),
-			Token: client.SessionToken(),
-			Name:  new("example-template"),
+			URL:            client.URL.String(),
+			Token:          client.SessionToken(),
+			OrganizationID: new(accDefaultOrganizationID(ctx, t, client).String()),
+			Name:           new("example-template"),
 			Versions: new([]testAccTemplateVersionConfig{
 				{
 					// Auto-generated version name
@@ -733,9 +740,10 @@ func TestAccTemplateResource(t *testing.T) {
 
 	t.Run("AmbiguousActiveVersionResolvedByCreatingNewVersion", func(t *testing.T) {
 		cfg1 := testAccTemplateResourceConfig{
-			URL:   client.URL.String(),
-			Token: client.SessionToken(),
-			Name:  new("example-template"),
+			URL:            client.URL.String(),
+			Token:          client.SessionToken(),
+			OrganizationID: new(accDefaultOrganizationID(ctx, t, client).String()),
+			Name:           new("example-template"),
 			Versions: new([]testAccTemplateVersionConfig{
 				{
 					// Auto-generated version name
@@ -789,9 +797,10 @@ func TestAccTemplateResource(t *testing.T) {
 
 	t.Run("PushNewInactiveVersion", func(t *testing.T) {
 		cfg1 := testAccTemplateResourceConfig{
-			URL:   client.URL.String(),
-			Token: client.SessionToken(),
-			Name:  new("example-template"),
+			URL:            client.URL.String(),
+			Token:          client.SessionToken(),
+			OrganizationID: new(accDefaultOrganizationID(ctx, t, client).String()),
+			Name:           new("example-template"),
 			Versions: new([]testAccTemplateVersionConfig{
 				{
 					// Auto-generated version name
@@ -851,9 +860,10 @@ func TestAccTemplateResource(t *testing.T) {
 
 	t.Run("InvalidMaxPortShareLevel", func(t *testing.T) {
 		cfg1 := testAccTemplateResourceConfig{
-			URL:   client.URL.String(),
-			Token: client.SessionToken(),
-			Name:  new("example-template"),
+			URL:            client.URL.String(),
+			Token:          client.SessionToken(),
+			OrganizationID: new(accDefaultOrganizationID(ctx, t, client).String()),
+			Name:           new("example-template"),
 			Versions: new([]testAccTemplateVersionConfig{
 				{
 					Directory: &exTemplateOne,
@@ -896,9 +906,10 @@ func TestAccTemplateResourceAgentsAllowed(t *testing.T) {
 	require.NoError(t, err)
 
 	cfgOmitted := testAccTemplateResourceConfig{
-		URL:   client.URL.String(),
-		Token: client.SessionToken(),
-		Name:  new("agents-allowed-template"),
+		URL:            client.URL.String(),
+		Token:          client.SessionToken(),
+		OrganizationID: new(accDefaultOrganizationID(ctx, t, client).String()),
+		Name:           new("agents-allowed-template"),
 		Versions: new([]testAccTemplateVersionConfig{
 			{
 				Directory: &directory,
@@ -959,10 +970,11 @@ func TestAccTemplateResourceOptionalVersions(t *testing.T) {
 
 	t.Run("CreateWithoutVersionsErrors", func(t *testing.T) {
 		cfg := testAccTemplateResourceConfig{
-			URL:   client.URL.String(),
-			Token: client.SessionToken(),
-			Name:  new("no-versions-template"),
-			ACL:   testAccTemplateACLConfig{null: true},
+			URL:            client.URL.String(),
+			Token:          client.SessionToken(),
+			OrganizationID: new(accDefaultOrganizationID(ctx, t, client).String()),
+			Name:           new("no-versions-template"),
+			ACL:            testAccTemplateACLConfig{null: true},
 		}
 
 		resource.Test(t, resource.TestCase{
@@ -1006,9 +1018,10 @@ func TestAccTemplateResourceOptionalVersions(t *testing.T) {
 		require.NoError(t, err)
 
 		cfgManaged := testAccTemplateResourceConfig{
-			URL:   client.URL.String(),
-			Token: client.SessionToken(),
-			Name:  new(tpl.Name),
+			URL:            client.URL.String(),
+			Token:          client.SessionToken(),
+			OrganizationID: new(accDefaultOrganizationID(ctx, t, client).String()),
+			Name:           new(tpl.Name),
 			Versions: new([]testAccTemplateVersionConfig{
 				{
 					Directory: &exTemplate,
@@ -1063,9 +1076,10 @@ func TestAccTemplateResourceOptionalVersions(t *testing.T) {
 		orgID := firstUser.OrganizationIDs[0]
 
 		cfgManaged := testAccTemplateResourceConfig{
-			URL:   client.URL.String(),
-			Token: client.SessionToken(),
-			Name:  new("settings-only-template"),
+			URL:            client.URL.String(),
+			Token:          client.SessionToken(),
+			OrganizationID: new(accDefaultOrganizationID(ctx, t, client).String()),
+			Name:           new("settings-only-template"),
 			Versions: new([]testAccTemplateVersionConfig{
 				{
 					Directory: &exTemplate,
@@ -1202,9 +1216,10 @@ func TestAccTemplateResourceEnterprise(t *testing.T) {
 
 	t.Run("BasicUsage", func(t *testing.T) {
 		cfg1 := testAccTemplateResourceConfig{
-			URL:   client.URL.String(),
-			Token: client.SessionToken(),
-			Name:  new("example-template"),
+			URL:            client.URL.String(),
+			Token:          client.SessionToken(),
+			OrganizationID: new(accDefaultOrganizationID(ctx, t, client).String()),
+			Name:           new("example-template"),
 			Versions: new([]testAccTemplateVersionConfig{
 				{
 					// Auto-generated version name
@@ -1336,9 +1351,10 @@ func TestAccTemplateResourceEnterprise(t *testing.T) {
 	// round-trip correctly through the API, including updates between values.
 	t.Run("MaxPortShareLevelConstants", func(t *testing.T) {
 		baseCfg := testAccTemplateResourceConfig{
-			URL:   client.URL.String(),
-			Token: client.SessionToken(),
-			Name:  new("example-template"),
+			URL:            client.URL.String(),
+			Token:          client.SessionToken(),
+			OrganizationID: new(accDefaultOrganizationID(ctx, t, client).String()),
+			Name:           new("example-template"),
 			Versions: new([]testAccTemplateVersionConfig{
 				{
 					Directory: &exTemplateOne,
@@ -1399,9 +1415,10 @@ func TestAccTemplateResourceBackCompat(t *testing.T) {
 	require.NoError(t, err)
 
 	cfg1 := testAccTemplateResourceConfig{
-		URL:   client.URL.String(),
-		Token: client.SessionToken(),
-		Name:  new("example-template"),
+		URL:            client.URL.String(),
+		Token:          client.SessionToken(),
+		OrganizationID: new(accDefaultOrganizationID(ctx, t, client).String()),
+		Name:           new("example-template"),
 		Versions: new([]testAccTemplateVersionConfig{
 			{
 				Directory: &exTemplateOne,
@@ -1445,9 +1462,10 @@ func TestAccTemplateResourceAGPL(t *testing.T) {
 	require.NoError(t, err)
 
 	cfg1 := testAccTemplateResourceConfig{
-		URL:   client.URL.String(),
-		Token: client.SessionToken(),
-		Name:  new("example-template"),
+		URL:            client.URL.String(),
+		Token:          client.SessionToken(),
+		OrganizationID: new(accDefaultOrganizationID(ctx, t, client).String()),
+		Name:           new("example-template"),
 		Versions: new([]testAccTemplateVersionConfig{
 			{
 				// Auto-generated version name
@@ -1560,6 +1578,7 @@ variable "ACTIVE" {
 
 resource "coderd_template" "sample" {
   name                  = "example-template"
+  organization_id       = data.coderd_organization.default.id
   versions = [
     {
       name = "${var.PRIOR_GIT_COMMIT_SHA}"
@@ -1630,8 +1649,13 @@ resource "random_uuid" "uuid" {
 	keepers = local.my_secrets
 }
 
+data "coderd_organization" "default" {
+	is_default = true
+}
+
 resource "coderd_template" "test" {
-	name = "sensitive-template"
+	name            = "sensitive-template"
+	organization_id = data.coderd_organization.default.id
 
 	versions = [{
 		name      = random_uuid.uuid.result
@@ -1728,8 +1752,13 @@ variable "provisioner_tags" {
 	type = list(map(string))
 }
 
+data "coderd_organization" "default" {
+	is_default = true
+}
+
 resource "coderd_template" "test" {
-	name = "tf-vars-from-variable"
+	name            = "tf-vars-from-variable"
+	organization_id = data.coderd_organization.default.id
 
 	versions = [{
 		directory        = %q

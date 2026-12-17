@@ -3,10 +3,15 @@ variable "mcp_api_key" {
   sensitive = true
 }
 
+data "coderd_organization" "default" {
+  is_default = true
+}
+
 resource "coderd_agents_mcp_server" "example" {
-  display_name = "Internal Search"
-  slug         = "internal-search"
-  url          = "https://mcp.example.com/v1"
+  organization_id = data.coderd_organization.default.id
+  display_name    = "Internal Search"
+  slug            = "internal-search"
+  url             = "https://mcp.example.com/v1"
 
   auth_type                = "api_key"
   api_key_header           = "Authorization"

@@ -11,7 +11,6 @@ import (
 
 	"cdr.dev/slog/v3"
 	"github.com/coder/serpent"
-	"github.com/google/uuid"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/function"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
@@ -42,9 +41,8 @@ type featureSnapshot struct {
 }
 
 type CoderdProviderData struct {
-	Client                *codersdk.Client
-	DefaultOrganizationID uuid.UUID
-	features              atomic.Pointer[featureSnapshot]
+	Client   *codersdk.Client
+	features atomic.Pointer[featureSnapshot]
 }
 
 // SetFeatures atomically replaces the cached feature entitlements.
@@ -79,11 +77,9 @@ func (d *CoderdProviderData) FeatureEnabled(name codersdk.FeatureName) bool {
 
 // CoderdProviderModel describes the provider data model.
 type CoderdProviderModel struct {
-	URL   types.String `tfsdk:"url"`
-	Token types.String `tfsdk:"token"`
-
-	DefaultOrganizationID UUID      `tfsdk:"default_organization_id"`
-	Headers               types.Map `tfsdk:"headers"`
+	URL     types.String `tfsdk:"url"`
+	Token   types.String `tfsdk:"token"`
+	Headers types.Map    `tfsdk:"headers"`
 }
 
 func (p *CoderdProvider) Metadata(ctx context.Context, req provider.MetadataRequest, resp *provider.MetadataResponse) {
@@ -103,11 +99,6 @@ The coderd provider can be used to manage resources on a Coder deployment. The p
 			},
 			"token": schema.StringAttribute{
 				MarkdownDescription: "API token for communicating with the deployment. Most resource types require elevated permissions. Defaults to `$CODER_SESSION_TOKEN`.",
-				Optional:            true,
-			},
-			"default_organization_id": schema.StringAttribute{
-				MarkdownDescription: "Default organization ID to use when creating resources. Defaults to the first organization the token has access to.",
-				CustomType:          UUIDType,
 				Optional:            true,
 			},
 			"headers": schema.MapAttribute{
@@ -197,23 +188,12 @@ func (p *CoderdProvider) Configure(ctx context.Context, req provider.ConfigureRe
 			Provider:  codersdk.StaticHeaderProvider{Header: httpHeaders},
 		}
 	}
-	if data.DefaultOrganizationID.IsNull() {
-		user, err := client.User(ctx, codersdk.Me)
-		if err != nil {
-			resp.Diagnostics.AddError("default_organization_id", "failed to get default organization ID: "+err.Error())
-			return
-		}
-		data.DefaultOrganizationID = UUIDValue(user.OrganizationIDs[0])
-	}
 	entitlements, err := client.Entitlements(ctx)
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", "failed to get deployment entitlements: "+err.Error())
 	}
 
-	providerData := &CoderdProviderData{
-		Client:                client,
-		DefaultOrganizationID: data.DefaultOrganizationID.ValueUUID(),
-	}
+	providerData := &CoderdProviderData{Client: client}
 	providerData.SetFeatures(entitlements.Features)
 	resp.DataSourceData = providerData
 	resp.ResourceData = providerData

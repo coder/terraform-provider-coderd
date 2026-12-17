@@ -151,9 +151,10 @@ func testAgentsMCPServerValidationConfig(url, body string) string {
 }
 
 resource "coderd_agents_mcp_server" "test" {
-  display_name = "MCP Test"
-  slug         = "mcp-test"
-  url          = "https://mcp.example.com/v1"
+  organization_id = "00000000-0000-0000-0000-000000000002"
+  display_name    = "MCP Test"
+  slug            = "mcp-test"
+  url             = "https://mcp.example.com/v1"
 ` + body + `
 }
 `
@@ -186,9 +187,10 @@ func TestAccAgentsMCPServerRequiredStringsRejectEmpty(t *testing.T) {
 }
 
 resource "coderd_agents_mcp_server" "test" {
-  display_name = ` + values["display_name"] + `
-  slug         = ` + values["slug"] + `
-  url          = ` + values["url"] + `
+  organization_id = "00000000-0000-0000-0000-000000000002"
+  display_name    = ` + values["display_name"] + `
+  slug            = ` + values["slug"] + `
+  url             = ` + values["url"] + `
 }
 `
 			resource.Test(t, resource.TestCase{
@@ -465,11 +467,12 @@ func TestAccAgentsMCPServerResource(t *testing.T) {
 	}
 
 	minimal := testAccAgentsMCPServerResourceConfig{
-		URL:         client.URL.String(),
-		Token:       client.SessionToken(),
-		DisplayName: "MCP Acceptance",
-		Slug:        "mcp-acceptance",
-		ServerURL:   "https://mcp.example.com/v1",
+		URL:            client.URL.String(),
+		Token:          client.SessionToken(),
+		OrganizationID: organizations[0].ID.String(),
+		DisplayName:    "MCP Acceptance",
+		Slug:           "mcp-acceptance",
+		ServerURL:      "https://mcp.example.com/v1",
 	}
 	updated := minimal
 	updated.DisplayName = "MCP Acceptance Updated"
@@ -718,6 +721,7 @@ resource "terraform_data" "nullendpoint" {
 type testAccAgentsMCPServerResourceConfig struct {
 	URL                string
 	Token              string
+	OrganizationID     string
 	DisplayName        string
 	Slug               string
 	ServerURL          string
@@ -743,9 +747,10 @@ provider "coderd" {
 }
 
 resource "coderd_agents_mcp_server" "test" {
-  display_name = "{{.DisplayName}}"
-  slug         = "{{.Slug}}"
-  url          = "{{.ServerURL}}"
+  organization_id = "{{.OrganizationID}}"
+  display_name    = "{{.DisplayName}}"
+  slug            = "{{.Slug}}"
+  url             = "{{.ServerURL}}"
 {{- if .Description }}
   description = "{{.Description}}"
 {{- end }}

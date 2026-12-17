@@ -13,18 +13,24 @@ An existing template on the Coder deployment.
 ## Example Usage
 
 ```terraform
-// Get a template on the provider's default organization by `id`
+data "coderd_organization" "default" {
+  is_default = true
+}
+
+// Get a template by `id`
 data "coderd_template" "ubuntu-main" {
   id = "abcd-efg-hijk"
 }
 
-// Get a template on the provider's default organization by `name`
+// Get a template by `name` + `organization_id`
 data "coderd_template" "windows-main" {
-  name = "windows-main"
+  organization_id = data.coderd_organization.default.id
+  name            = "windows-main"
 }
 
 // Manage a template resource with the same permissions & settings as an existing template
 resource "coderd_template" "debian-main" {
+  organization_id                   = data.coderd_organization.default.id
   name                              = "debian-main"
   versions                          = [/* ... */]
   acl                               = data.coderd_template.ubuntu-main.acl
@@ -43,7 +49,7 @@ resource "coderd_template" "debian-main" {
 
 - `id` (String) The ID of the template to retrieve. This field will be populated if a template name is supplied.
 - `name` (String) The name of the template to retrieve. This field will be populated if an ID is supplied.
-- `organization_id` (String) ID of the organization the template is associated with. This field will be populated if an ID is supplied. Defaults to the provider default organization ID.
+- `organization_id` (String) ID of the organization the template is associated with. Required when retrieving the template by name. This field will be populated if an ID is supplied.
 
 ### Read-Only
 

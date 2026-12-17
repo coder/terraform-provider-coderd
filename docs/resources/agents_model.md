@@ -35,16 +35,22 @@ resource "coderd_ai_provider" "anthropic" {
   api_key_wo_version = 1
 }
 
+data "coderd_organization" "default" {
+  is_default = true
+}
+
 resource "coderd_group" "agents_users" {
-  name = "agents-users"
+  organization_id = data.coderd_organization.default.id
+  name            = "agents-users"
 }
 
 resource "coderd_agents_model" "sonnet" {
-  ai_provider_id = coderd_ai_provider.anthropic.id
-  model          = "claude-3-5-sonnet-20241022"
-  display_name   = "Claude 3.5 Sonnet"
-  enabled        = true
-  context_limit  = 200000
+  organization_id = data.coderd_organization.default.id
+  ai_provider_id  = coderd_ai_provider.anthropic.id
+  model           = "claude-3-5-sonnet-20241022"
+  display_name    = "Claude 3.5 Sonnet"
+  enabled         = true
+  context_limit   = 200000
 
   model_config = jsonencode({
     max_output_tokens = 8192
@@ -75,6 +81,7 @@ resource "coderd_agents_model" "sonnet" {
 - `ai_provider_id` (String) AI provider ID that backs this model. Usually this is `coderd_ai_provider.<name>.id`. Updating it re-derives the read-only `provider_type` from the referenced provider.
 - `context_limit` (Number) Maximum context window for this model. Must be greater than zero.
 - `model` (String) Model identifier to use with the referenced provider.
+- `organization_id` (String) Organization ID that owns the Agents model configuration.
 
 ### Optional
 
@@ -83,7 +90,6 @@ resource "coderd_agents_model" "sonnet" {
 - `display_name` (String) Display name shown in Coder.
 - `enabled` (Boolean) Whether this model configuration is enabled. Defaults to true.
 - `model_config` (String) Optional JSON blob of per-call tuning for the model, such as `max_output_tokens`, `temperature`, `top_p`, and `provider_options`. See the field reference (including per-provider `provider_options`) at https://pkg.go.dev/github.com/coder/coder/v2/codersdk#ChatModelCallConfig. On Coder v2.38 to v2.40, set `openai_config.reasoning_model` instead of `capabilities.reasoning`.
-- `organization_id` (String) Organization ID that owns the Agents model configuration. Defaults to the provider default organization ID.
 
 ### Read-Only
 

@@ -49,6 +49,7 @@ func TestAccGroupResource(t *testing.T) {
 		DisplayName:    new("Example Group"),
 		AvatarUrl:      new("https://google.com"),
 		QuotaAllowance: new(int32(100)),
+		OrganizationID: new(firstUser.OrganizationIDs[0].String()),
 		Members:        new([]string{user1.ID.String()}),
 	}
 
@@ -149,6 +150,7 @@ func TestAccGroupResourceAGPL(t *testing.T) {
 		DisplayName:    new("Example Group"),
 		AvatarUrl:      new("https://google.com"),
 		QuotaAllowance: new(int32(100)),
+		OrganizationID: new(firstUser.OrganizationIDs[0].String()),
 		Members:        &[]string{firstUser.ID.String()},
 	}
 

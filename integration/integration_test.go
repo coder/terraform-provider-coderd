@@ -73,6 +73,10 @@ func TestIntegration(t *testing.T) {
 					AddUsers: []string{user1.ID.String()},
 				})
 				assert.NoError(t, err)
+				// The caller now belongs to two organizations. New users must
+				// still land in the deployment's default organization.
+				_, err = c.CreateOrganization(ctx, codersdk.CreateOrganizationRequest{Name: "other"})
+				assert.NoError(t, err)
 			},
 			assertF: func(t testing.TB, c *codersdk.Client) {
 				// Check user fields.
@@ -108,6 +112,11 @@ func TestIntegration(t *testing.T) {
 				assert.NoError(t, err)
 				assert.Len(t, group.Members, 3)
 				assert.Equal(t, group.QuotaAllowance, 100)
+
+				// Check that new users land in the default organization.
+				ethan2, err := c.User(ctx, "ethan2")
+				assert.NoError(t, err)
+				assert.Equal(t, []uuid.UUID{defaultOrg.ID}, ethan2.OrganizationIDs)
 			},
 		},
 		{

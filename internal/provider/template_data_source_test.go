@@ -218,7 +218,7 @@ func TestAccTemplateDataSource(t *testing.T) {
 		})
 	})
 
-	t.Run("NameWithoutOrgUsesDefaultOrg", func(t *testing.T) {
+	t.Run("NameWithoutOrgError", func(t *testing.T) {
 		cfg := testAccTemplateDataSourceConfig{
 			URL:   client.URL.String(),
 			Token: client.SessionToken(),
@@ -230,8 +230,8 @@ func TestAccTemplateDataSource(t *testing.T) {
 			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 			Steps: []resource.TestStep{
 				{
-					Config: cfg.String(t),
-					Check:  checkFn,
+					Config:      cfg.String(t),
+					ExpectError: regexp.MustCompile(`At least one attribute out of \[id,organization_id\] must be specified`),
 				},
 			},
 		})

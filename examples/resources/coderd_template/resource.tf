@@ -12,9 +12,14 @@ resource "coderd_user" "coder1" {
   email    = "coder1@coder.com"
 }
 
+data "coderd_organization" "default" {
+  is_default = true
+}
+
 resource "coderd_template" "ubuntu-main" {
-  name        = "ubuntu-main"
-  description = "The main template for developing on Ubuntu."
+  organization_id = data.coderd_organization.default.id
+  name            = "ubuntu-main"
+  description     = "The main template for developing on Ubuntu."
   versions = [
     {
       name        = "stable-${var.COMMIT_SHA}"
