@@ -5,7 +5,7 @@
 {{- $subcategory = "AI Governance" -}}
 {{- else if or (eq .Name "coderd_license") (eq .Name "coderd_oauth2_provider_settings") (eq .Name "coderd_provisioner_key") (eq .Name "coderd_workspace_proxy") -}}
 {{- $subcategory = "Deployment" -}}
-{{- else if or (eq .Name "coderd_group") (eq .Name "coderd_organization") (eq .Name "coderd_organization_group_sync") (eq .Name "coderd_organization_sync_settings") (eq .Name "coderd_user") -}}
+{{- else if or (eq .Name "coderd_group") (eq .Name "coderd_organization") (eq .Name "coderd_organization_group_sync") (eq .Name "coderd_organization_member") (eq .Name "coderd_organization_sync_settings") (eq .Name "coderd_user") -}}
 {{- $subcategory = "Identity & Access Management" -}}
 {{- else if eq .Name "coderd_template" -}}
 {{- $subcategory = "Templates" -}}

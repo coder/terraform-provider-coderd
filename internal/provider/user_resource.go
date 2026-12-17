@@ -61,7 +61,8 @@ func (r *UserResource) Metadata(ctx context.Context, req resource.MetadataReques
 func (r *UserResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "A user on the Coder deployment.\n\n" +
-			"Coder adds a new user to the deployment's default organization.",
+			"Coder adds a new user to the deployment's default organization. " +
+			"To add the user to another organization, or to manage the user's roles in an organization, use `coderd_organization_member`.",
 
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
