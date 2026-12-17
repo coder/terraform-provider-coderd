@@ -68,3 +68,13 @@ resource "coderd_organization_member" "dean_other" {
   organization_id = data.coderd_organization.other.id
   user_id         = resource.coderd_user.dean.id
 }
+
+resource "coderd_group" "other_team" {
+  name            = "other-team"
+  organization_id = data.coderd_organization.other.id
+}
+
+resource "coderd_group_member" "dean_other_team" {
+  group_id = resource.coderd_group.other_team.id
+  user_id  = resource.coderd_organization_member.dean_other.user_id
+}

@@ -111,7 +111,7 @@ func (r *GroupResource) Schema(ctx context.Context, req resource.SchemaRequest, 
 				},
 			},
 			"members": schema.SetAttribute{
-				MarkdownDescription: "Members of the group, by ID. If `null`, members will not be added or removed by Terraform. To have a group resource with unmanaged members, but be able to read the members in Terraform, use `data.coderd_group`",
+				MarkdownDescription: "Members of the group, by ID. Terraform removes every member that this set does not list. If `null`, members will not be added or removed by Terraform. To have a group resource with unmanaged members, but be able to read the members in Terraform, use `data.coderd_group`. To manage single members of such a group, use `coderd_group_member`.",
 				ElementType:         UUIDType,
 				Optional:            true,
 			},
@@ -174,15 +174,22 @@ func (r *GroupResource) Create(ctx context.Context, req resource.CreateRequest, 
 	data.ID = UUIDValue(group.ID)
 	data.DisplayName = types.StringValue(group.DisplayName)
 
-	tflog.Info(ctx, "setting group members")
+	// Save the group before adding members. If the add fails, Terraform keeps
+	// the group in state as tainted and replaces it on the next apply.
+	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	var members []string
 	resp.Diagnostics.Append(
 		data.Members.ElementsAs(ctx, &members, false)...,
 	)
-	if resp.Diagnostics.HasError() {
+	if resp.Diagnostics.HasError() || len(members) == 0 {
 		return
 	}
-	group, err = client.PatchGroup(ctx, group.ID, codersdk.PatchGroupRequest{
+	tflog.Info(ctx, "setting group members")
+	_, err = client.PatchGroup(ctx, group.ID, codersdk.PatchGroupRequest{
 		AddUsers: members,
 	})
 	if err != nil {
@@ -190,9 +197,6 @@ func (r *GroupResource) Create(ctx context.Context, req resource.CreateRequest, 
 		return
 	}
 	tflog.Info(ctx, "successfully set group members")
-
-	// Save data into Terraform state
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
 func (r *GroupResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {

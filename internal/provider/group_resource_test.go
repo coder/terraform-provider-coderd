@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/coder/terraform-provider-coderd/integration"
 	"github.com/google/uuid"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/stretchr/testify/require"
 )
 
@@ -116,6 +118,42 @@ func TestAccGroupResource(t *testing.T) {
 		})
 	})
 
+	t.Run("CreateWithFailedMembersIsReplaced", func(t *testing.T) {
+		otherOrg, err := client.CreateOrganization(ctx, codersdk.CreateOrganizationRequest{Name: "other-org"})
+		require.NoError(t, err)
+
+		cfg := cfg1
+		cfg.OrganizationID = new(otherOrg.ID.String())
+
+		resource.Test(t, resource.TestCase{
+			IsUnitTest:               true,
+			PreCheck:                 func() { testAccPreCheck(t) },
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				// Coder creates the group, then refuses the member, who is
+				// not in the group's organization.
+				{
+					Config:      cfg.String(t),
+					ExpectError: regexp.MustCompile("Unable to add members to group"),
+				},
+				// Terraform kept the group, so it can replace it.
+				{
+					PreConfig: func() {
+						_, err := client.PostOrganizationMember(ctx, otherOrg.ID, user1.ID.String())
+						require.NoError(t, err)
+					},
+					Config: cfg.String(t),
+					ConfigPlanChecks: resource.ConfigPlanChecks{
+						PreApply: []plancheck.PlanCheck{
+							plancheck.ExpectResourceAction("coderd_group.test", plancheck.ResourceActionReplace),
+						},
+					},
+					Check: resource.TestCheckResourceAttr("coderd_group.test", "members.0", user1.ID.String()),
+				},
+			},
+		})
+	})
+
 	t.Run("CreateUnmanagedMembersOk", func(t *testing.T) {
 		resource.Test(t, resource.TestCase{
 			IsUnitTest:               true,
@@ -161,6 +199,20 @@ func TestAccGroupResourceAGPL(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config:      cfg1.String(t),
+				ExpectError: regexp.MustCompile("Your license is not entitled to use groups."),
+			},
+			{
+				Config: fmt.Sprintf(`
+provider "coderd" {
+  url   = %q
+  token = %q
+}
+
+resource "coderd_group_member" "test" {
+  group_id = %q
+  user_id  = %q
+}
+`, client.URL.String(), client.SessionToken(), uuid.New(), firstUser.ID),
 				ExpectError: regexp.MustCompile("Your license is not entitled to use groups."),
 			},
 		},
