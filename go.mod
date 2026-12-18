@@ -4,7 +4,7 @@ go 1.26.11
 
 require (
 	cdr.dev/slog/v3 v3.2.0
-	github.com/coder/coder/v2 v2.34.0-rc.0.0.20261215012620-9d8e51cf4acf
+	github.com/coder/coder/v2 v2.40.1
 	github.com/coder/retry v1.5.1
 	github.com/coder/serpent v0.15.0
 	github.com/coder/websocket v1.8.16
@@ -239,4 +239,5 @@ require (
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 	storj.io/drpc v0.0.34 // indirect
+	tailscale.com v1.80.3 // indirect
 )
