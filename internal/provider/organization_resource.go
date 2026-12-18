@@ -417,6 +417,19 @@ func (r *OrganizationResource) Create(ctx context.Context, req resource.CreateRe
 
 	orgID := data.ID.ValueUUID()
 
+	// The organization exists from here on. Save it before the requests
+	// below, so that Terraform taints it if one of them fails: with no
+	// state, it would stay in Coder and the next apply could not create it
+	// again. State cannot hold an unknown value, so those are saved as null.
+	partial := data
+	if partial.WorkspaceSharing.IsUnknown() {
+		partial.WorkspaceSharing = types.StringNull()
+	}
+	if partial.DefaultOrgMemberRoles.IsUnknown() {
+		partial.DefaultOrgMemberRoles = types.SetNull(types.StringType)
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &partial)...)
+
 	// Apply org sync patches, if specified
 	if !data.OrgSyncIdpGroups.IsNull() {
 		tflog.Trace(ctx, "updating org sync", map[string]any{
