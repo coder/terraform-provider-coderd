@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"sync"
 	"testing"
 	"text/template"
 	"time"
@@ -40,6 +41,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/mod/semver"
 )
@@ -279,6 +281,14 @@ func TestAgentsModelUpdateRequestChangedFields(t *testing.T) {
 	require.False(t, diags.HasError(), diags.Errors())
 	require.NotNil(t, patch.Enabled)
 	require.False(t, *patch.Enabled, "a changed Enabled is sent")
+
+	// The two compare as equal, but Coder stores them as different configs.
+	withoutMax := `{"reasoning_effort":{"default":"medium"}}`
+	state.ModelConfig = newAgentsModelConfigValue(`{"reasoning_effort":{"default":"medium","max":"high"}}`)
+	plan.ModelConfig = newAgentsModelConfigValue(withoutMax)
+	patch = plan.updateRequest(state, &diags)
+	require.False(t, diags.HasError(), diags.Errors())
+	require.Equal(t, decodeAgentsModelConfigForTest(t, withoutMax), patch.ModelConfig, "a removed max is sent")
 }
 
 func TestAgentsModelStateFromModelConfig(t *testing.T) {
@@ -405,15 +415,125 @@ func TestAgentsModelConfigSemanticEquals(t *testing.T) {
 			next:  `[1,2]`,
 			equal: true,
 		},
+		// From here, next is what Coder returns since coder/coder#33762 for a
+		// stored prior, unless the name says otherwise.
+		{
+			name:  "max moved, model accepts no level above it",
+			prior: `{"reasoning_effort":{"default":"medium","max":"high"}}`,
+			next:  `{"reasoning_effort":{"default":"medium"}}`,
+			equal: true,
+		},
+		{
+			name:  "max moved to the levels of the model at or below it",
+			prior: `{"reasoning_effort":{"default":"medium","max":"high"}}`,
+			next:  `{"reasoning_effort":{"default":"medium"},"capabilities":{"reasoning_efforts":["none","low","medium","high"]}}`,
+			equal: true,
+		},
+		{
+			name:  "max below every level of the model keeps the lowest",
+			prior: `{"reasoning_effort":{"default":"minimal","max":"minimal"}}`,
+			next:  `{"reasoning_effort":{"default":"minimal"},"capabilities":{"reasoning_efforts":["low"]}}`,
+			equal: true,
+		},
+		{
+			name:  "max without a default leaves no reasoning_effort",
+			prior: `{"reasoning_effort":{"max":"high"},"temperature":0.5}`,
+			next:  `{"temperature":0.5}`,
+			equal: true,
+		},
+		{
+			name:  "list changed in Coder to hold a level above the max",
+			prior: `{"reasoning_effort":{"default":"medium","max":"high"}}`,
+			next:  `{"reasoning_effort":{"default":"medium"},"capabilities":{"reasoning_efforts":["low","medium","high","xhigh"]}}`,
+			equal: false,
+		},
+		{
+			name:  "list set in Coder, which a max never returns out of order",
+			prior: `{"reasoning_effort":{"default":"medium","max":"high"}}`,
+			next:  `{"reasoning_effort":{"default":"medium"},"capabilities":{"reasoning_efforts":["medium","low"]}}`,
+			equal: false,
+		},
+		{
+			name:  "list set in Coder next to the highest max, which cuts no model",
+			prior: `{"reasoning_effort":{"default":"high","max":"max"}}`,
+			next:  `{"reasoning_effort":{"default":"high"},"capabilities":{"reasoning_efforts":["low","medium","high"]}}`,
+			equal: false,
+		},
+		{
+			name:  "list set in Coder to the highest level, which no cut leaves",
+			prior: `{"reasoning_effort":{"default":"medium","max":"high"}}`,
+			next:  `{"reasoning_effort":{"default":"medium"},"capabilities":{"reasoning_efforts":["max"]}}`,
+			equal: false,
+		},
+		{
+			name:  "default changed in Coder next to a moved max",
+			prior: `{"reasoning_effort":{"default":"medium","max":"high"}}`,
+			next:  `{"reasoning_effort":{"default":"low"},"capabilities":{"reasoning_efforts":["none","low","medium","high"]}}`,
+			equal: false,
+		},
+		{
+			name:  "max cuts the list, which Coder returns in scale order without repeats",
+			prior: `{"reasoning_effort":{"default":"medium","max":"high"},"capabilities":{"reasoning_efforts":["high","low","low","xhigh"]}}`,
+			next:  `{"reasoning_effort":{"default":"medium"},"capabilities":{"reasoning_efforts":["low","high"]}}`,
+			equal: true,
+		},
+		{
+			name:  "max cuts nothing, so Coder returns the list as stored",
+			prior: `{"reasoning_effort":{"default":"medium","max":"high"},"capabilities":{"reasoning_efforts":["medium","low"]}}`,
+			next:  `{"reasoning_effort":{"default":"medium"},"capabilities":{"reasoning_efforts":["medium","low"]}}`,
+			equal: true,
+		},
+		{
+			name:  "max below every listed level keeps the lowest",
+			prior: `{"reasoning_effort":{"default":"low","max":"low"},"capabilities":{"reasoning_efforts":["xhigh","high"]}}`,
+			next:  `{"reasoning_effort":{"default":"low"},"capabilities":{"reasoning_efforts":["high"]}}`,
+			equal: true,
+		},
+		{
+			name:  "list changed in Coder next to a max that cuts it",
+			prior: `{"reasoning_effort":{"default":"medium","max":"high"},"capabilities":{"reasoning_efforts":["low","medium","high","xhigh"]}}`,
+			next:  `{"reasoning_effort":{"default":"medium"},"capabilities":{"reasoning_efforts":["low","medium"]}}`,
+			equal: false,
+		},
+		{
+			// Coder v2.40 and main return the max as stored.
+			name:  "max changed in Coder, returned as stored",
+			prior: `{"reasoning_effort":{"default":"medium","max":"high"}}`,
+			next:  `{"reasoning_effort":{"default":"medium","max":"xhigh"}}`,
+			equal: false,
+		},
+		{
+			name:  "max changed in Coder next to a list that neither max cuts, returned as stored",
+			prior: `{"reasoning_effort":{"default":"medium","max":"high"},"capabilities":{"reasoning_efforts":["low","medium"]}}`,
+			next:  `{"reasoning_effort":{"default":"medium","max":"xhigh"},"capabilities":{"reasoning_efforts":["low","medium"]}}`,
+			equal: false,
+		},
+		{
+			name:  "list dropped by Coder v2.40, max returned as stored",
+			prior: `{"reasoning_effort":{"default":"medium","max":"high"},"capabilities":{"reasoning_efforts":["low","medium"]}}`,
+			next:  `{"reasoning_effort":{"default":"medium","max":"high"}}`,
+			equal: false,
+		},
+		{
+			name:  "empty list is no list",
+			prior: `{"capabilities":{"reasoning_efforts":[]},"temperature":0.5}`,
+			next:  `{"temperature":0.5}`,
+			equal: true,
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			next := newAgentsModelConfigValue(tc.next)
-			equal, diags := next.StringSemanticEquals(t.Context(), newAgentsModelConfigValue(tc.prior))
+			prior, next := newAgentsModelConfigValue(tc.prior), newAgentsModelConfigValue(tc.next)
+			equal, diags := prior.StringSemanticEquals(t.Context(), next)
 			require.False(t, diags.HasError(), diags.Errors())
 			require.Equal(t, tc.equal, equal)
+			// Read compares a refresh with prior state, where either side can
+			// be the older spelling.
+			equal, diags = next.StringSemanticEquals(t.Context(), prior)
+			require.False(t, diags.HasError(), diags.Errors())
+			require.Equal(t, tc.equal, equal, "with the documents swapped")
 		})
 	}
 }
@@ -436,6 +556,15 @@ func TestAgentsModelConfigCanonicalJSON(t *testing.T) {
 		got, err := agentsModelConfigCanonicalJSON(`{"temperature":0.7,"max_output_tokens":8192}`)
 		require.NoError(t, err)
 		require.Equal(t, `{"max_output_tokens":8192,"temperature":0.7}`, got)
+	})
+
+	t.Run("empty reasoning_efforts list is omitted", func(t *testing.T) {
+		t.Parallel()
+		// The not-empty validator relies on this: Coder returns null for a
+		// model_config that holds nothing but an empty list.
+		got, err := agentsModelConfigCanonicalJSON(`{"capabilities":{"reasoning_efforts":[]}}`)
+		require.NoError(t, err)
+		require.Equal(t, `{}`, got)
 	})
 
 	t.Run("invalid json returns an error", func(t *testing.T) {
@@ -887,8 +1016,9 @@ func accAgentsModelDroppedReasoning(ctx context.Context, t *testing.T, client *c
 }
 
 // TestAccAgentsModelResourceModelConfigNoDrift proves the custom type prevents a
-// perpetual diff when Coder re-serializes a decimal value, or returns
-// openai_config.reasoning_model as capabilities.reasoning.
+// perpetual diff when Coder re-serializes a decimal value, returns
+// openai_config.reasoning_model as capabilities.reasoning, or returns
+// reasoning_effort.max as capabilities.reasoning_efforts.
 func TestAccAgentsModelResourceModelConfigNoDrift(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("TF_ACC") == "" {
@@ -918,7 +1048,8 @@ resource "coderd_agents_model" "gpt" {
   context_limit  = 200000
 
   model_config = jsonencode({
-    temperature = 0.70
+    temperature      = 0.70
+    reasoning_effort = { default = "medium", max = "high" }
     %s
   })
 }
@@ -937,7 +1068,7 @@ resource "coderd_agents_model" "gpt" {
 			},
 			{
 				// Re-planning the identical config must yield an empty plan: this is
-				// the live proof that neither re-encoding causes drift.
+				// the live proof that no re-encoding causes drift.
 				Config:   cfg,
 				PlanOnly: true,
 			},
@@ -978,11 +1109,21 @@ func TestAccAgentsModelResourceImportNoDrift(t *testing.T) {
 		ModelConfig: &codersdk.ChatModelCallConfig{
 			TopP: new(0.9),
 			TopK: new(int64(40)),
+			ReasoningEffort: &codersdk.ChatModelReasoningEffortConfig{
+				Default: new(codersdk.ChatModelReasoningEffortMedium),
+				Max:     new(codersdk.ChatModelReasoningEffortHigh),
+			},
 		},
 	})
 	require.NoError(t, err, "create chat model config out-of-band")
 	// WithoutCancel: t.Context() is already cancelled by the time cleanup runs.
 	t.Cleanup(func() { _ = exp.DeleteChatModel(context.WithoutCancel(t.Context()), organizationID, created.ID) })
+	// Coder returns reasoning_effort.max as stored until coder/coder#33762.
+	// After it no response has a max, so the config's max plans one update.
+	afterImport := plancheck.ResourceActionNoop
+	if created.ModelConfig.ReasoningEffort.Max == nil {
+		afterImport = plancheck.ResourceActionUpdate
+	}
 
 	cfgWith := func(modelConfig string) string {
 		return fmt.Sprintf(`
@@ -1000,7 +1141,7 @@ resource "coderd_agents_model" "sonnet" {
 }
 `, client.URL.String(), client.SessionToken(), aiProvider.ID.String(), modelConfig)
 	}
-	cfg := cfgWith(`jsonencode({ top_p = 0.9, top_k = 40 })`)
+	cfg := cfgWith(`jsonencode({ top_p = 0.9, top_k = 40, reasoning_effort = { default = "medium", max = "high" } })`)
 
 	resource.Test(t, resource.TestCase{
 		IsUnitTest:               true,
@@ -1019,15 +1160,21 @@ resource "coderd_agents_model" "sonnet" {
 				// Re-plan against the same config must be a clean no-op: the sorted
 				// model_config in state byte-matches the jsonencode config, so it
 				// does not drift and updated_at is not flipped to "known after
-				// apply". PlanOnly fails if the plan is non-empty.
-				Config:   cfg,
-				PlanOnly: true,
+				// apply". Where Coder returns no max, the plan is the one update
+				// that sends it. The harness fails this step unless the plan
+				// after the apply is empty.
+				Config: cfg,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("coderd_agents_model.sonnet", afterImport),
+					},
+				},
 			},
 			{
 				// The same settings in another encoding plan one update. The
 				// harness fails this step unless the plan after that apply is
 				// empty.
-				Config: cfgWith(`"{\"top_p\": 0.9, \"top_k\": 40}"`),
+				Config: cfgWith(`"{\"top_p\": 0.9, \"top_k\": 40, \"reasoning_effort\": {\"default\": \"medium\", \"max\": \"high\"}}"`),
 			},
 		},
 	})
@@ -1801,4 +1948,201 @@ resource "coderd_agents_model" "test" {
 
 	require.True(t, deletedFromA.Load(), "expected the replace to DELETE the model in the prior organization")
 	require.True(t, createdInB.Load(), "expected the replace to recreate the model in the resolved organization")
+}
+
+// recordedChatModelServer is a fake Coder that keeps chat models in memory.
+// Each response holds the model_config that a real server returned for the one
+// last sent. The test supplies those as recordings, so the fake has none of the
+// rules under test. A PATCH changes model_config only.
+func recordedChatModelServer(t *testing.T, aiProviderID uuid.UUID, answers map[string]string) *httptest.Server {
+	t.Helper()
+	orgID := uuid.New()
+	encode := func(config *codersdk.ChatModelCallConfig) string {
+		encoded, err := json.Marshal(config)
+		assert.NoError(t, err)
+		return string(encoded)
+	}
+	answerFor := map[string]*codersdk.ChatModelCallConfig{}
+	for sent, answer := range answers {
+		answerFor[encode(decodeAgentsModelConfigForTest(t, sent))] = decodeAgentsModelConfigForTest(t, answer)
+	}
+	var mu sync.Mutex
+	models := map[uuid.UUID]codersdk.ChatModel{}
+
+	writeJSON := func(w http.ResponseWriter, status int, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		assert.NoError(t, json.NewEncoder(w).Encode(v))
+	}
+	writeModel := func(w http.ResponseWriter, status int, id uuid.UUID) {
+		mu.Lock()
+		model, ok := models[id]
+		mu.Unlock()
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		sent := encode(model.ModelConfig)
+		model.ModelConfig, ok = answerFor[sent]
+		if !ok {
+			t.Errorf("no recorded answer for model_config %s", sent)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, status, model)
+	}
+	modelID := func(r *http.Request) uuid.UUID {
+		id, err := uuid.Parse(r.PathValue("id"))
+		assert.NoError(t, err)
+		return id
+	}
+
+	const modelsPath = "/api/v2/organizations/{org}/chats/models"
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		// Configure fetches the current user and entitlements; the user
+		// payload decodes acceptably for both.
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"id":"%s","username":"admin","organization_ids":["%s"]}`, uuid.NewString(), orgID)
+	})
+	mux.HandleFunc("GET /api/v2/organizations/{org}", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, codersdk.Organization{
+			MinimalOrganization: codersdk.MinimalOrganization{ID: orgID, Name: r.PathValue("org")},
+		})
+	})
+	mux.HandleFunc("POST "+modelsPath, func(w http.ResponseWriter, r *http.Request) {
+		var req codersdk.CreateChatModelRequest
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		ts := time.Unix(1700000000, 0).UTC()
+		model := codersdk.ChatModel{
+			ID:                   uuid.New(),
+			OrganizationID:       orgID,
+			AIProviderID:         aiProviderID,
+			Model:                req.Model,
+			DisplayName:          req.Model,
+			Enabled:              true,
+			ContextLimit:         *req.ContextLimit,
+			CompressionThreshold: 70,
+			ModelConfig:          req.ModelConfig,
+			CreatedAt:            ts,
+			UpdatedAt:            ts,
+		}
+		mu.Lock()
+		models[model.ID] = model
+		mu.Unlock()
+		writeModel(w, http.StatusCreated, model.ID)
+	})
+	mux.HandleFunc("GET "+modelsPath+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+		writeModel(w, http.StatusOK, modelID(r))
+	})
+	mux.HandleFunc("PATCH "+modelsPath+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var req codersdk.UpdateChatModelRequest
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		id := modelID(r)
+		mu.Lock()
+		if model, ok := models[id]; ok && req.ModelConfig != nil {
+			model.ModelConfig = req.ModelConfig
+			models[id] = model
+		}
+		mu.Unlock()
+		writeModel(w, http.StatusOK, id)
+	})
+	mux.HandleFunc("DELETE "+modelsPath+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := modelID(r)
+		mu.Lock()
+		delete(models, id)
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET "+modelsPath+"/{id}/acl", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, everyoneChatModelACL(orgID))
+	})
+	mux.HandleFunc("GET /api/v2/ai/providers/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, codersdk.AIProvider{ID: aiProviderID, Type: "openai"})
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// TestAgentsModelReasoningEffortMax runs a model_config that sets
+// reasoning_effort.max through the Terraform lifecycle against the answers of
+// Coder before and after coder/coder#33762. CI's Coder image is a release from
+// before that change, so the acceptance tests do not cover the answers after
+// it.
+func TestAgentsModelReasoningEffortMax(t *testing.T) {
+	t.Parallel()
+
+	const (
+		withMax        = `{"reasoning_effort":{"default":"medium","max":"high"}}`
+		withMaxAndList = `{"capabilities":{"reasoning_efforts":["low","medium","high","xhigh"]},"reasoning_effort":{"default":"medium","max":"high"}}`
+	)
+	aiProviderID := uuid.New()
+	config := func(srv *httptest.Server, modelConfig string) string {
+		return fmt.Sprintf(`
+provider "coderd" {
+  url   = %q
+  token = "test-token"
+}
+
+resource "coderd_agents_model" "test" {
+  ai_provider_id = %q
+  model          = "gpt-5.2"
+  context_limit  = 200000
+  model_config   = %q
+}
+`, srv.URL, aiProviderID, modelConfig)
+	}
+
+	// The harness fails an apply step unless the plans after it, before and
+	// after a refresh, are empty.
+	t.Run("NotReturned", func(t *testing.T) {
+		t.Parallel()
+		// Recorded from a build of coder/coder#33762 at 82b5a7b750 for
+		// gpt-5.2, which Coder knows to accept none, low, medium, high and
+		// xhigh.
+		srv := recordedChatModelServer(t, aiProviderID, map[string]string{
+			withMax:        `{"reasoning_effort":{"default":"medium"},"capabilities":{"reasoning_efforts":["none","low","medium","high"]}}`,
+			withMaxAndList: `{"reasoning_effort":{"default":"medium"},"capabilities":{"reasoning_efforts":["low","medium","high"]}}`,
+		})
+		resource.Test(t, resource.TestCase{
+			IsUnitTest:               true,
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{
+					Config: config(srv, withMax),
+				},
+				{
+					Config: config(srv, withMaxAndList),
+				},
+			},
+		})
+	})
+
+	t.Run("ListDropped", func(t *testing.T) {
+		t.Parallel()
+		// Recorded from Coder v2.40.2, which does not know the list.
+		srv := recordedChatModelServer(t, aiProviderID, map[string]string{
+			withMax:        withMax,
+			withMaxAndList: withMax,
+		})
+		listDropped := regexp.MustCompile(`capabilities\.reasoning_efforts not supported by this Coder deployment`)
+		resource.Test(t, resource.TestCase{
+			IsUnitTest:               true,
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{
+					Config:      config(srv, withMaxAndList),
+					ExpectError: listDropped,
+				},
+				{
+					Config: config(srv, withMax),
+				},
+				{
+					Config:      config(srv, withMaxAndList),
+					ExpectError: listDropped,
+				},
+			},
+		})
+	})
 }

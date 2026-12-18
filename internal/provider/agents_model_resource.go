@@ -38,6 +38,9 @@ const (
 	// agentsModelReasoningModelOnlyVersions are the Coder releases that take
 	// openai_config.reasoning_model but not capabilities.reasoning.
 	agentsModelReasoningModelOnlyVersions = "v2.38 to v2.40"
+	// agentsModelReasoningEffortMaxOnlyVersions are the Coder releases that
+	// take reasoning_effort.max but not capabilities.reasoning_efforts.
+	agentsModelReasoningEffortMaxOnlyVersions = "v2.37 to v2.40"
 )
 
 var (
@@ -229,7 +232,7 @@ func (r *AgentsModelResource) Schema(ctx context.Context, req resource.SchemaReq
 			// JSON, not typed attributes: ChatModelCallConfig is large, evolving,
 			// and its provider_options is a tagged union Terraform can't express.
 			"model_config": schema.StringAttribute{
-				MarkdownDescription: "Optional JSON blob of per-call tuning for the model, such as `max_output_tokens`, `temperature`, `top_p`, and `provider_options`. See the field reference (including per-provider `provider_options`) at https://pkg.go.dev/github.com/coder/coder/v2/codersdk#ChatModelCallConfig. On Coder " + agentsModelReasoningModelOnlyVersions + ", set `openai_config.reasoning_model` instead of `capabilities.reasoning`.",
+				MarkdownDescription: "Optional JSON blob of per-call tuning for the model, such as `max_output_tokens`, `temperature`, `top_p`, and `provider_options`. See the field reference (including per-provider `provider_options`) at https://pkg.go.dev/github.com/coder/coder/v2/codersdk#ChatModelCallConfig. On Coder " + agentsModelReasoningModelOnlyVersions + ", set `openai_config.reasoning_model` instead of `capabilities.reasoning`. On Coder " + agentsModelReasoningEffortMaxOnlyVersions + ", set `reasoning_effort.max` instead of `capabilities.reasoning_efforts`.",
 				CustomType:          agentsModelConfigType{},
 				Optional:            true,
 				Validators: []validator.String{
@@ -310,6 +313,7 @@ func (r *AgentsModelResource) Create(ctx context.Context, req resource.CreateReq
 		}
 	}
 	checkReasoningDropped(plan, modelConfig, &resp.Diagnostics)
+	checkReasoningEffortsDropped(plan, modelConfig, &resp.Diagnostics)
 	// Save state even on error so Terraform taints the model instead of
 	// orphaning it.
 	state := stateFromModelConfig(modelConfig, providerType, acl, &resp.Diagnostics)
@@ -439,6 +443,7 @@ func (r *AgentsModelResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 	checkReasoningDropped(plan, modelConfig, &resp.Diagnostics)
+	checkReasoningEffortsDropped(plan, modelConfig, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &updated)...)
 }
 
@@ -546,6 +551,23 @@ func checkReasoningDropped(plan AgentsModelResourceModel, model codersdk.ChatMod
 		path.Root("model_config"),
 		"openai_config.reasoning_model not stored by this Coder deployment",
 		"The Coder server accepted the request but did not persist `openai_config.reasoning_model`. Either the model does not take OpenAI's reasoning request shape (a Claude model, for example), where the setting has no effect, or the Coder deployment is older than v"+agentsModelReasoningModelMinVersion+". Remove `openai_config.reasoning_model`.",
+	)
+}
+
+// Coder returns a list for every list it stores, so none in the response means
+// the server predates the setting and dropped it.
+func checkReasoningEffortsDropped(plan AgentsModelResourceModel, model codersdk.ChatModel, diags *diag.Diagnostics) {
+	config := agentsModelDecodeConfig(plan.ModelConfig, diags)
+	if config == nil || len(config.Capabilities.ReasoningEfforts) == 0 {
+		return
+	}
+	if model.ModelConfig != nil && len(model.ModelConfig.Capabilities.ReasoningEfforts) > 0 {
+		return
+	}
+	diags.AddAttributeError(
+		path.Root("model_config"),
+		"capabilities.reasoning_efforts not supported by this Coder deployment",
+		"The Coder server accepted the request but did not persist `capabilities.reasoning_efforts`, which means it predates the setting. On Coder "+agentsModelReasoningEffortMaxOnlyVersions+", remove it and set `reasoning_effort.max` instead.",
 	)
 }
 

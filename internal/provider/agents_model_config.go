@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/coder/coder/v2/codersdk"
 	"github.com/hashicorp/terraform-plugin-framework-jsontypes/jsontypes"
@@ -90,8 +91,9 @@ func (v agentsModelConfigValue) Equal(o attr.Value) bool {
 	return false
 }
 
-// StringSemanticEquals treats two model_config docs as equal when they decode to
-// the same struct; falls back to JSON comparison if either fails to decode.
+// StringSemanticEquals treats two model_config docs as equal when Coder holds
+// them as the same config; falls back to JSON comparison if either fails to
+// decode.
 func (v agentsModelConfigValue) StringSemanticEquals(ctx context.Context, newValuable basetypes.StringValuable) (bool, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
@@ -104,16 +106,95 @@ func (v agentsModelConfigValue) StringSemanticEquals(ctx context.Context, newVal
 		return false, diags
 	}
 
-	current, err := agentsModelConfigCanonicalJSON(v.ValueString())
+	equal, err := agentsModelConfigEqual(v.ValueString(), newValue.ValueString())
 	if err != nil {
 		return v.Normalized.StringSemanticEquals(ctx, newValue.Normalized)
 	}
-	proposed, err := agentsModelConfigCanonicalJSON(newValue.ValueString())
-	if err != nil {
-		return v.Normalized.StringSemanticEquals(ctx, newValue.Normalized)
-	}
+	return equal, diags
+}
 
-	return current == proposed, diags
+func agentsModelConfigEqual(a, b string) (bool, error) {
+	var configA, configB codersdk.ChatModelCallConfig
+	if err := json.Unmarshal([]byte(a), &configA); err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal([]byte(b), &configB); err != nil {
+		return false, err
+	}
+	// Coder returns reasoning_effort.max as stored before coder/coder#33762
+	// and never after it, so only a pair where one document has a max can be
+	// a config and what Coder returns for it.
+	switch hasMaxA, hasMaxB := agentsModelConfigHasMax(configA), agentsModelConfigHasMax(configB); {
+	case hasMaxA && !hasMaxB:
+		agentsModelConfigMoveMax(&configA, configB.Capabilities.ReasoningEfforts)
+	case hasMaxB && !hasMaxA:
+		agentsModelConfigMoveMax(&configB, configA.Capabilities.ReasoningEfforts)
+	}
+	canonicalA, err := agentsModelConfigEncodeCanonical(&configA)
+	if err != nil {
+		return false, err
+	}
+	canonicalB, err := agentsModelConfigEncodeCanonical(&configB)
+	if err != nil {
+		return false, err
+	}
+	return canonicalA == canonicalB, nil
+}
+
+func agentsModelConfigHasMax(config codersdk.ChatModelCallConfig) bool {
+	return config.ReasoningEffort != nil && config.ReasoningEffort.Max != nil
+}
+
+// agentsModelConfigMoveMax rewrites config, which has a reasoning_effort.max,
+// the way Coder returns it since coder/coder#33762: without the max, and with
+// capabilities.reasoning_efforts cut to the levels at or below it. With no list
+// in config, Coder cuts the levels it knows the model to accept. The provider
+// does not have those, so config takes the returned list when such a cut can
+// produce it.
+func agentsModelConfigMoveMax(config *codersdk.ChatModelCallConfig, returned []string) {
+	scale := codersdk.ChatModelReasoningEffortValues()
+	maxRank := slices.Index(scale, *config.ReasoningEffort.Max)
+	config.ReasoningEffort.Max = nil
+	if *config.ReasoningEffort == (codersdk.ChatModelReasoningEffortConfig{}) {
+		config.ReasoningEffort = nil
+	}
+	if maxRank < 0 {
+		return
+	}
+	var accepted []string
+	within := 0
+	for rank, level := range scale {
+		if slices.Contains(config.Capabilities.ReasoningEfforts, level) {
+			accepted = append(accepted, level)
+			if rank <= maxRank {
+				within = len(accepted)
+			}
+		}
+	}
+	if len(accepted) == 0 {
+		highest := -1
+		for _, level := range returned {
+			rank := slices.Index(scale, level)
+			if rank <= highest {
+				return
+			}
+			highest = rank
+		}
+		// Coder returns a list only when the cut removed a level, which is
+		// above the max and above every level it kept.
+		if (highest <= maxRank || len(returned) == 1) && max(highest, maxRank) < len(scale)-1 {
+			config.Capabilities.ReasoningEfforts = returned
+		}
+		return
+	}
+	// A call must send a level the model accepts, so the lowest one stays
+	// when all of them are above the max.
+	within = max(within, 1)
+	// Coder returns the list as stored, in its order and with its repeats,
+	// when the max removes no level.
+	if within < len(accepted) {
+		config.Capabilities.ReasoningEfforts = accepted[:within]
+	}
 }
 
 // agentsModelConfigCanonicalJSON re-encodes a model_config document the way
@@ -123,15 +204,24 @@ func agentsModelConfigCanonicalJSON(raw string) (string, error) {
 	if err := json.Unmarshal([]byte(raw), &config); err != nil {
 		return "", err
 	}
+	return agentsModelConfigEncodeCanonical(&config)
+}
+
+func agentsModelConfigEncodeCanonical(config *codersdk.ChatModelCallConfig) (string, error) {
 	// Coder returns openai_config.reasoning_model as capabilities.reasoning
 	// since coder/coder#32966.
 	//nolint:staticcheck // Coder v2.38 to v2.40 only know the deprecated key.
 	if openAI := config.OpenAIConfig; openAI != nil && openAI.ReasoningModel != nil {
-		config.Capabilities.Reasoning = agentsModelConfigReasoning(&config)
+		config.Capabilities.Reasoning = agentsModelConfigReasoning(config)
 		openAI.ReasoningModel = nil
 		if *openAI == (codersdk.ChatModelOpenAIConfig{}) {
 			config.OpenAIConfig = nil
 		}
+	}
+	// An empty list is Coder's unset. Left as a non-nil slice, it would encode
+	// an empty capabilities object that Coder does not return.
+	if len(config.Capabilities.ReasoningEfforts) == 0 {
+		config.Capabilities.ReasoningEfforts = nil
 	}
 	encoded, err := json.Marshal(config)
 	if err != nil {

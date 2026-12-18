@@ -82,7 +82,7 @@ resource "coderd_agents_model" "sonnet" {
 - `compression_threshold` (Number) Percentage of the context window at which Coder should compact chat context. Defaults to 70 and must be between 0 and 100.
 - `display_name` (String) Display name shown in Coder.
 - `enabled` (Boolean) Whether this model configuration is enabled. Defaults to true.
-- `model_config` (String) Optional JSON blob of per-call tuning for the model, such as `max_output_tokens`, `temperature`, `top_p`, and `provider_options`. See the field reference (including per-provider `provider_options`) at https://pkg.go.dev/github.com/coder/coder/v2/codersdk#ChatModelCallConfig. On Coder v2.38 to v2.40, set `openai_config.reasoning_model` instead of `capabilities.reasoning`.
+- `model_config` (String) Optional JSON blob of per-call tuning for the model, such as `max_output_tokens`, `temperature`, `top_p`, and `provider_options`. See the field reference (including per-provider `provider_options`) at https://pkg.go.dev/github.com/coder/coder/v2/codersdk#ChatModelCallConfig. On Coder v2.38 to v2.40, set `openai_config.reasoning_model` instead of `capabilities.reasoning`. On Coder v2.37 to v2.40, set `reasoning_effort.max` instead of `capabilities.reasoning_efforts`.
 - `organization_id` (String) Organization ID that owns the Agents model configuration. Defaults to the provider default organization ID.
 
 ### Read-Only
