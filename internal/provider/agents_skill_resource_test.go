@@ -27,7 +27,10 @@ import (
 	"golang.org/x/mod/semver"
 )
 
-const agentsSkillResourceAddr = "coderd_agents_skill.test"
+const (
+	agentsSkillResourceAddr       = "coderd_agents_skill.test"
+	agentsSkillMockOrganizationID = "00000000-0000-0000-0000-000000000002"
+)
 
 func TestAccAgentsSkillResourceValidation(t *testing.T) {
 	t.Parallel()
@@ -107,10 +110,11 @@ provider "coderd" {
 }
 
 resource "coderd_agents_skill" "test" {
-  name    = %s
-  content = %s
+  organization_id = %q
+  name            = %s
+  content         = %s
 }
-`, srv.URL, tc.nameExpr, tc.contentExpr) + tc.extra,
+`, srv.URL, agentsSkillMockOrganizationID, tc.nameExpr, tc.contentExpr) + tc.extra,
 				PlanOnly:         !tc.apply,
 				ConfigPlanChecks: resource.ConfigPlanChecks{PostApplyPostRefresh: tc.planChecks},
 			}
@@ -198,7 +202,7 @@ func TestAccAgentsSkillResourceContentRules(t *testing.T) {
 	} {
 		t.Run(label, func(t *testing.T) {
 			step := resource.TestStep{
-				Config:   testAgentsSkillConfig(client.URL.String(), client.SessionToken(), tc.name, tc.content, ""),
+				Config:   testAgentsSkillConfig(client.URL.String(), client.SessionToken(), org.ID.String(), tc.name, tc.content, ""),
 				PlanOnly: true,
 			}
 			skill, err := exp.CreateOrganizationSkill(ctx, org.ID, codersdk.CreateSkillRequest{Content: tc.content})
@@ -249,7 +253,7 @@ func TestAccAgentsSkillResourceUnsupportedVersion(t *testing.T) {
 		IsUnitTest:               true,
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{{
-			Config:      testAgentsSkillConfig(srv.URL, "test-token", "deploy", testAgentsSkillContent("deploy", "", "Body."), ""),
+			Config:      testAgentsSkillConfig(srv.URL, "test-token", agentsSkillMockOrganizationID, "deploy", testAgentsSkillContent("deploy", "", "Body."), ""),
 			ExpectError: regexp.MustCompile("Unsupported Coder Version"),
 		}},
 	})
@@ -323,7 +327,7 @@ func TestAccAgentsSkillResourceCreateFollowUpFails(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			config := testAgentsSkillConfig(srv.URL, "test-token", "deploy", content, tc.extra)
+			config := testAgentsSkillConfig(srv.URL, "test-token", agentsSkillMockOrganizationID, "deploy", content, tc.extra)
 			resource.Test(t, resource.TestCase{
 				IsUnitTest:               true,
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
@@ -370,7 +374,7 @@ func TestAccAgentsSkillResource(t *testing.T) {
 	}
 
 	config := func(name, content, extra string) string {
-		return testAgentsSkillConfig(client.URL.String(), client.SessionToken(), name, content, extra)
+		return testAgentsSkillConfig(client.URL.String(), client.SessionToken(), org.ID.String(), name, content, extra)
 	}
 	initial := testAgentsSkillContent("deploy", "", "Run the deploy checklist.")
 	edited := testAgentsSkillContent("deploy", "", "Run the deploy checklist, then post in #releases.")
@@ -411,7 +415,6 @@ func TestAccAgentsSkillResource(t *testing.T) {
 				// exercises the follow-up update.
 				Config: config("deploy", initial, "enabled = false"),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(agentsSkillResourceAddr, "organization_id", org.ID.String()),
 					checkAgentsSkill(ctx, exp, org.ID, "deploy", initial, false, true),
 					checkAgentsSkillACL(ctx, exp, org.ID, "deploy", nil, everyone),
 				),
@@ -439,7 +442,6 @@ func TestAccAgentsSkillResource(t *testing.T) {
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(agentsSkillResourceAddr, plancheck.ResourceActionUpdate),
-						plancheck.ExpectKnownValue(agentsSkillResourceAddr, tfjsonpath.New("organization_id"), knownvalue.StringExact(org.ID.String())),
 						plancheck.ExpectKnownValue(agentsSkillResourceAddr, tfjsonpath.New("model_invocable"), knownvalue.Bool(true)),
 						plancheck.ExpectKnownValue(agentsSkillResourceAddr, tfjsonpath.New("acl"), knownvalue.ObjectExact(map[string]knownvalue.Check{
 							"users":  knownvalue.SetExact([]knownvalue.Check{knownvalue.StringExact(member.ID.String())}),
@@ -572,7 +574,7 @@ func TestAccAgentsSkillResourceTokenCannotShare(t *testing.T) {
 	editorToken := accSessionToken(ctx, t, client, email, password)
 
 	config := func(token, content, extra string) string {
-		return testAgentsSkillConfig(client.URL.String(), token, "deploy", content, extra)
+		return testAgentsSkillConfig(client.URL.String(), token, org.ID.String(), "deploy", content, extra)
 	}
 	initial := testAgentsSkillContent("deploy", "", "Run the deploy checklist.")
 	edited := testAgentsSkillContent("deploy", "", "Run the deploy checklist, then post in #releases.")
@@ -614,7 +616,7 @@ func testAgentsSkillContent(name, frontmatter, body string) string {
 	return "---\nname: " + name + "\ndescription: Test skill.\n" + frontmatter + "---\n\n" + body + "\n"
 }
 
-func testAgentsSkillConfig(url, token, name, content, extra string) string {
+func testAgentsSkillConfig(url, token, organizationID, name, content, extra string) string {
 	return fmt.Sprintf(`
 provider "coderd" {
   url   = %q
@@ -622,11 +624,12 @@ provider "coderd" {
 }
 
 resource "coderd_agents_skill" "test" {
-  name    = %q
-  content = %q
+  organization_id = %q
+  name            = %q
+  content         = %q
   %s
 }
-`, url, token, name, content, extra)
+`, url, token, organizationID, name, content, extra)
 }
 
 func checkAgentsSkill(ctx context.Context, exp *codersdk.ExperimentalClient, organizationID uuid.UUID, name, content string, enabled, modelInvocable bool) resource.TestCheckFunc {

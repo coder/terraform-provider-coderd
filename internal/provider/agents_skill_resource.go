@@ -92,13 +92,11 @@ func (r *AgentsSkillResource) Schema(ctx context.Context, req resource.SchemaReq
 				},
 			},
 			"organization_id": schema.StringAttribute{
-				MarkdownDescription: "Organization ID that owns the skill. Defaults to the provider default organization ID.",
+				MarkdownDescription: "Organization ID that owns the skill.",
 				CustomType:          UUIDType,
-				Optional:            true,
-				Computed:            true,
+				Required:            true,
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-					stringplanmodifier.RequiresReplaceIfConfigured(),
+					stringplanmodifier.RequiresReplace(),
 				},
 			},
 			"name": schema.StringAttribute{
@@ -183,9 +181,6 @@ func (r *AgentsSkillResource) Create(ctx context.Context, req resource.CreateReq
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
-	}
-	if plan.OrganizationID.IsNull() || plan.OrganizationID.IsUnknown() {
-		plan.OrganizationID = UUIDValue(r.data.DefaultOrganizationID)
 	}
 	organizationID := plan.OrganizationID.ValueUUID()
 

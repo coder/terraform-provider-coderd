@@ -7,13 +7,19 @@ terraform {
   }
 }
 
+data "coderd_organization" "default" {
+  is_default = true
+}
+
 resource "coderd_group" "release_managers" {
-  name = "release-managers"
+  organization_id = data.coderd_organization.default.id
+  name            = "release-managers"
 }
 
 resource "coderd_agents_skill" "deploy_checklist" {
-  name    = "deploy-checklist"
-  content = <<-EOT
+  organization_id = data.coderd_organization.default.id
+  name            = "deploy-checklist"
+  content         = <<-EOT
     ---
     name: deploy-checklist
     description: Checks to run before a production deploy.
