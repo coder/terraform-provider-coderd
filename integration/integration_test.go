@@ -291,11 +291,15 @@ func TestIntegration(t *testing.T) {
 					require.True(t, ok, "unexpected model %s", m.Model)
 					assert.Equal(t, w.provider, providerTypeByID[m.AIProviderID])
 					require.NotNil(t, m.ModelConfig)
-					got, err := json.Marshal(m.ModelConfig)
-					require.NoError(t, err)
-					var wantConfig, gotConfig any
+					var wantConfig codersdk.ChatModelCallConfig
 					require.NoError(t, json.Unmarshal([]byte(w.config), &wantConfig))
-					require.NoError(t, json.Unmarshal(got, &gotConfig))
+					gotConfig := *m.ModelConfig
+					// Since coder/coder#33762, Coder returns the levels at or below
+					// reasoning_effort.max, which depend on the model, and not the max.
+					if gotConfig.ReasoningEffort != nil && gotConfig.ReasoningEffort.Max == nil {
+						wantConfig.ReasoningEffort.Max = nil
+						gotConfig.Capabilities.ReasoningEfforts = nil
+					}
 					if diff := cmp.Diff(wantConfig, gotConfig); diff != "" {
 						t.Errorf("model_config for %s mismatch (-want +got):\n%s", m.Model, diff)
 					}
