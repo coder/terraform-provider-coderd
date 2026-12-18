@@ -63,7 +63,7 @@ resource "coderd_organization" "blueberry" {
 - `icon` (String)
 - `org_sync_idp_groups` (Set of String) Claims from the IdP provider that will give users access to this organization.
 - `role_sync` (Block, Optional) Role sync settings to sync organization roles from an IdP. (see [below for nested schema](#nestedblock--role_sync))
-- `workspace_sharing` (String) Workspace sharing setting for the organization. Valid values are `everyone` and `none`. Requires a Coder Deployment running v2.32.0 or later.
+- `workspace_sharing` (String) Whose workspaces in the organization can be shared: `everyone`, `service_accounts` or `none`. Requires a Coder deployment running v2.32.0 or later.
 
 ### Read-Only
 

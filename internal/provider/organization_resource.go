@@ -143,12 +143,15 @@ This resource is only compatible with Coder version [2.16.0](https://github.com/
 				Default:  stringdefault.StaticString(""),
 			},
 			"workspace_sharing": schema.StringAttribute{
-				MarkdownDescription: "Workspace sharing setting for the organization. " +
-					"Valid values are `everyone` and `none`. Requires a Coder Deployment running v2.32.0 or later.",
-				Optional: true,
-				Computed: true,
+				MarkdownDescription: workspaceSharingDescription + " Requires a Coder deployment running v" + workspaceSharingMinVersion + " or later.",
+				Optional:            true,
+				Computed:            true,
 				Validators: []validator.String{
-					stringvalidator.OneOf(workspaceSharingNone, workspaceSharingEveryone),
+					stringvalidator.OneOf(
+						string(codersdk.ShareableWorkspaceOwnersEveryone),
+						string(codersdk.ShareableWorkspaceOwnersServiceAccounts),
+						string(codersdk.ShareableWorkspaceOwnersNone),
+					),
 				},
 			},
 
@@ -414,6 +417,19 @@ func (r *OrganizationResource) Create(ctx context.Context, req resource.CreateRe
 
 	orgID := data.ID.ValueUUID()
 
+	// The organization exists from here on. Save it before the requests
+	// below, so that Terraform taints it if one of them fails: with no
+	// state, it would stay in Coder and the next apply could not create it
+	// again. State cannot hold an unknown value, so those are saved as null.
+	partial := data
+	if partial.WorkspaceSharing.IsUnknown() {
+		partial.WorkspaceSharing = types.StringNull()
+	}
+	if partial.DefaultOrgMemberRoles.IsUnknown() {
+		partial.DefaultOrgMemberRoles = types.SetNull(types.StringType)
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &partial)...)
+
 	// Apply org sync patches, if specified
 	if !data.OrgSyncIdpGroups.IsNull() {
 		tflog.Trace(ctx, "updating org sync", map[string]any{
@@ -455,21 +471,8 @@ func (r *OrganizationResource) Create(ctx context.Context, req resource.CreateRe
 		tflog.Trace(ctx, "updating workspace sharing", map[string]any{
 			"orgID": orgID,
 		})
-
-		_, err := r.Client.PatchWorkspaceSharingSettings(ctx, orgID.String(), codersdk.UpdateWorkspaceSharingSettingsRequest{
-			SharingDisabled: workspaceSharingDisabledFromValue(data.WorkspaceSharing.ValueString()),
-		})
-		if err != nil {
-			if isNotFound(err) {
-				// User wants to update an attribute that's not
-				// supported because their coderd is too old.
-				resp.Diagnostics.AddError(workspaceSharingNotFoundSummary, workspaceSharingNotFoundDetail)
-				return
-			}
-			// If coderd is current but the workspace-sharing
-			// experiment is not enabled, the endpoint returns a
-			// user-friendly message that we show as is.
-			resp.Diagnostics.AddError("Workspace Sharing Update error", err.Error())
+		resp.Diagnostics.Append(r.patchWorkspaceSharing(ctx, orgID, data.WorkspaceSharing)...)
+		if resp.Diagnostics.HasError() {
 			return
 		}
 	}
@@ -516,9 +519,10 @@ func (r *OrganizationResource) Create(ctx context.Context, req resource.CreateRe
 }
 
 func (r *OrganizationResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	// Read Terraform plan data into the model
-	var data OrganizationResourceModel
+	// Read Terraform plan and prior state data into the models
+	var data, state OrganizationResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -570,8 +574,6 @@ func (r *OrganizationResource) Update(ctx context.Context, req resource.UpdateRe
 			"orgID": orgID,
 		})
 
-		var state OrganizationResourceModel
-		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 		var currentClaims []string
 		resp.Diagnostics.Append(state.OrgSyncIdpGroups.ElementsAs(ctx, &currentClaims, false)...)
 
@@ -606,35 +608,28 @@ func (r *OrganizationResource) Update(ctx context.Context, req resource.UpdateRe
 		}
 	}
 
-	// Apply workspace sharing settings, if specified and available.
-	if !data.WorkspaceSharing.IsNull() && !data.WorkspaceSharing.IsUnknown() {
-		tflog.Trace(ctx, "updating workspace sharing", map[string]any{
-			"orgID": orgID,
-		})
-
-		_, err := r.Client.PatchWorkspaceSharingSettings(ctx, orgID.String(), codersdk.UpdateWorkspaceSharingSettingsRequest{
-			SharingDisabled: workspaceSharingDisabledFromValue(data.WorkspaceSharing.ValueString()),
-		})
-		if err != nil {
-			if isNotFound(err) {
-				resp.Diagnostics.AddError(workspaceSharingNotFoundSummary, workspaceSharingNotFoundDetail)
+	// Leave workspace sharing alone when the plan keeps the value in state:
+	// sending it again would overwrite a change made outside Terraform that
+	// the plan did not show.
+	if !data.WorkspaceSharing.Equal(state.WorkspaceSharing) {
+		if !data.WorkspaceSharing.IsNull() && !data.WorkspaceSharing.IsUnknown() {
+			tflog.Trace(ctx, "updating workspace sharing", map[string]any{
+				"orgID": orgID,
+			})
+			resp.Diagnostics.Append(r.patchWorkspaceSharing(ctx, orgID, data.WorkspaceSharing)...)
+			if resp.Diagnostics.HasError() {
 				return
 			}
+		}
 
-			resp.Diagnostics.AddError("Workspace Sharing Update error", err.Error())
+		workspaceSharing, err := fetchWorkspaceSharingValue(ctx, r.Client, orgID.String())
+		if err != nil {
+			resp.Diagnostics.AddError(
+				"Client Error", fmt.Sprintf("Unable to get organization workspace sharing settings, got error: %s", err))
 			return
 		}
+		data.WorkspaceSharing = workspaceSharing
 	}
-
-	// This is computed, we need to write a known value to the state
-	// in any case.
-	workspaceSharing, err := fetchWorkspaceSharingValue(ctx, r.Client, orgID.String())
-	if err != nil {
-		resp.Diagnostics.AddError(
-			"Client Error", fmt.Sprintf("Unable to get organization workspace sharing settings, got error: %s", err))
-		return
-	}
-	data.WorkspaceSharing = workspaceSharing
 
 	defaultOrgMemberRoles, diags := defaultOrgMemberRolesValueFromAPI(ctx, org.DefaultOrgMemberRoles)
 	resp.Diagnostics.Append(diags...)
@@ -805,32 +800,51 @@ func (r *OrganizationResource) patchOrgSyncMapping(
 	return diags
 }
 
-const (
-	workspaceSharingNone     = "none"
-	workspaceSharingEveryone = "everyone"
-)
+// workspaceSharingMinVersion is the first Coder release that reports and
+// accepts `shareable_workspace_owners`.
+const workspaceSharingMinVersion = "2.32.0"
+
+const workspaceSharingDescription = "Whose workspaces in the organization can be shared: `everyone`, `service_accounts` or `none`."
 
 const (
-	workspaceSharingNotFoundSummary = "Workspace Sharing Unsupported"
-	workspaceSharingNotFoundDetail  = "Workspace sharing is not available on this Coder deployment. Remove the workspace_sharing attribute or upgrade the deployment."
+	workspaceSharingUnsupportedSummary = "Workspace Sharing Unsupported"
+	workspaceSharingUnsupportedDetail  = "The workspace_sharing attribute requires a Coder deployment running v" + workspaceSharingMinVersion + " or later. Remove the attribute or upgrade the deployment."
 )
 
-func workspaceSharingValueFromSettings(settings codersdk.WorkspaceSharingSettings) string {
-	//nolint:staticcheck // Coder v2.30 and v2.31 only send sharing_disabled.
-	if settings.SharingDisabled {
-		return workspaceSharingNone
+func (r *OrganizationResource) patchWorkspaceSharing(
+	ctx context.Context,
+	orgID uuid.UUID,
+	workspaceSharing types.String,
+) diag.Diagnostics {
+	var diags diag.Diagnostics
+
+	// An older Coder ignores the field this PATCH sets and turns sharing
+	// on, so only send it to a server that reports a sharing mode.
+	current, err := fetchWorkspaceSharingValue(ctx, r.Client, orgID.String())
+	if err != nil {
+		diags.AddError("Client Error", fmt.Sprintf("Unable to get organization workspace sharing settings, got error: %s", err))
+		return diags
 	}
-	return workspaceSharingEveryone
+	if current.IsNull() {
+		diags.AddError(workspaceSharingUnsupportedSummary, workspaceSharingUnsupportedDetail)
+		return diags
+	}
+
+	_, err = r.Client.PatchWorkspaceSharingSettings(ctx, orgID.String(), codersdk.UpdateWorkspaceSharingSettingsRequest{
+		ShareableWorkspaceOwners: codersdk.ShareableWorkspaceOwners(workspaceSharing.ValueString()),
+	})
+	if err != nil {
+		diags.AddError("Workspace Sharing Update error", err.Error())
+		return diags
+	}
+
+	return diags
 }
 
-func workspaceSharingDisabledFromValue(value string) bool {
-	return value == workspaceSharingNone
-}
-
-// The endpoint may not be available on older coderd versions (we
-// support up to 3(?)) or when the workspace-sharing experiment is
-// disabled. In both cases, return null to indicate the attribute is
-// unset/unsupported.
+// Coder older than workspaceSharingMinVersion has no sharing mode: the
+// endpoint is missing, behind the workspace-sharing experiment, or
+// answers without one. In each case, return null to indicate the
+// attribute is unsupported.
 func fetchWorkspaceSharingValue(ctx context.Context, client *codersdk.Client, orgID string) (types.String, error) {
 	settings, err := client.WorkspaceSharingSettings(ctx, orgID)
 	if err != nil {
@@ -839,7 +853,7 @@ func fetchWorkspaceSharingValue(ctx context.Context, client *codersdk.Client, or
 		}
 		return types.StringNull(), err
 	}
-	return types.StringValue(workspaceSharingValueFromSettings(settings)), nil
+	return stringValueOrNull(string(settings.ShareableWorkspaceOwners)), nil
 }
 
 func isWorkspaceSharingExperimentOff(err error) bool {

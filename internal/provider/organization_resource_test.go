@@ -1,7 +1,12 @@
 package provider
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"text/template"
@@ -11,7 +16,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	"github.com/stretchr/testify/require"
 )
@@ -61,6 +68,84 @@ func TestAccOrganizationResourceBackwardCompatibility(t *testing.T) {
 	require.NoError(t, err)
 
 	runOrganizationResourceTest(t, client, false)
+}
+
+// Coder v2.31 has the workspace sharing endpoint, but not the sharing
+// mode: it ignores the mode in a request and turns sharing on.
+func TestAccOrganizationResourceWorkspaceSharingUnsupported(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("Acceptance tests are disabled.")
+	}
+
+	ctx := t.Context()
+	client := integration.StartCoder(ctx, t, "organization_acc_sharing_unsupported", integration.UseLicense, integration.CoderVersion("v2.31.14"))
+
+	cfg1 := testAccOrganizationResourceConfig{
+		URL:         client.URL.String(),
+		Token:       client.SessionToken(),
+		Name:        new("example-org"),
+		DisplayName: new("Example Organization"),
+	}
+
+	cfg2 := cfg1
+	cfg2.WorkspaceSharing = new("none")
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:      cfg2.String(t),
+				ExpectError: regexp.MustCompile("Workspace Sharing Unsupported"),
+			},
+			// The failed create left the organization in state, tainted
+			{
+				Config: cfg1.String(t),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("coderd_organization.test", plancheck.ResourceActionReplace),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue("coderd_organization.test", tfjsonpath.New("workspace_sharing"), knownvalue.Null()),
+				},
+			},
+			{
+				PreConfig: func() {
+					_, err := client.PatchWorkspaceSharingSettings(ctx, *cfg1.Name, codersdk.UpdateWorkspaceSharingSettingsRequest{
+						SharingDisabled: true,
+					})
+					require.NoError(t, err)
+				},
+				Config:      cfg2.String(t),
+				ExpectError: regexp.MustCompile("Workspace Sharing Unsupported"),
+			},
+			// The failed apply left sharing off
+			{
+				Config: cfg1.String(t),
+				Check: func(*terraform.State) error {
+					res, err := client.Request(ctx, http.MethodGet, "/api/v2/organizations/"+*cfg1.Name+"/settings/workspace-sharing", nil)
+					if err != nil {
+						return err
+					}
+					var settings struct {
+						SharingDisabled bool `json:"sharing_disabled"`
+					}
+					err = json.NewDecoder(res.Body).Decode(&settings)
+					_ = res.Body.Close()
+					if err != nil {
+						return err
+					}
+					if !settings.SharingDisabled {
+						return errors.New("workspace sharing was turned on")
+					}
+					return nil
+				},
+			},
+		},
+	})
 }
 
 func runOrganizationResourceTest(t *testing.T, client *codersdk.Client, enableExperimentalSteps bool) {
@@ -168,6 +253,9 @@ func runOrganizationResourceTest(t *testing.T, client *codersdk.Client, enableEx
 					cfg8 := cfg7
 					cfg8.DefaultOrgMemberRoles = new([]string{"organization-template-admin", "organization-workspace-access"})
 
+					cfg9 := cfg8
+					cfg9.WorkspaceSharing = new("service_accounts")
+
 					steps = append(steps,
 						// Disable workspace sharing for org
 						resource.TestStep{
@@ -193,12 +281,71 @@ func runOrganizationResourceTest(t *testing.T, client *codersdk.Client, enableEx
 								})),
 							},
 						},
+						// Share only the workspaces of service accounts
+						resource.TestStep{
+							Config: cfg9.String(t),
+							ConfigStateChecks: []statecheck.StateCheck{
+								statecheck.ExpectKnownValue("coderd_organization.test", tfjsonpath.New("workspace_sharing"), knownvalue.StringExact("service_accounts")),
+							},
+						},
 					)
 				}
 				return steps
 			}(),
 		})
 	})
+
+	if enableExperimentalSteps {
+		t.Run("WorkspaceSharingChangedOutsideTerraform", func(t *testing.T) {
+			ctx := t.Context()
+			cfg1 := testAccOrganizationResourceConfig{
+				URL:              client.URL.String(),
+				Token:            client.SessionToken(),
+				Name:             new("sharing-org"),
+				DisplayName:      new("Sharing Organization"),
+				WorkspaceSharing: new("everyone"),
+			}
+			cfg2 := cfg1
+			cfg2.Icon = new("/icon/coder.svg")
+
+			resource.Test(t, resource.TestCase{
+				IsUnitTest:               true,
+				PreCheck:                 func() { testAccPreCheck(t) },
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				// Without a refresh, the plan of the second step does not
+				// see the change made outside Terraform.
+				AdditionalCLIOptions: &resource.AdditionalCLIOptions{
+					Plan: resource.PlanOptions{NoRefresh: true},
+				},
+				Steps: []resource.TestStep{
+					{
+						Config: cfg1.String(t),
+					},
+					// An update that does not plan a workspace sharing
+					// change leaves the server's value alone
+					{
+						PreConfig: func() {
+							_, err := client.PatchWorkspaceSharingSettings(ctx, *cfg1.Name, codersdk.UpdateWorkspaceSharingSettingsRequest{
+								ShareableWorkspaceOwners: codersdk.ShareableWorkspaceOwnersServiceAccounts,
+							})
+							require.NoError(t, err)
+						},
+						Config: cfg2.String(t),
+						Check: func(*terraform.State) error {
+							settings, err := client.WorkspaceSharingSettings(ctx, *cfg1.Name)
+							if err != nil {
+								return err
+							}
+							if settings.ShareableWorkspaceOwners != codersdk.ShareableWorkspaceOwnersServiceAccounts {
+								return fmt.Errorf("workspace sharing was overwritten with %q", settings.ShareableWorkspaceOwners)
+							}
+							return nil
+						},
+					},
+				},
+			})
+		})
+	}
 
 	t.Run("DefaultDisplayName", func(t *testing.T) {
 		cfg1 := testAccOrganizationResourceConfig{

@@ -54,4 +54,4 @@ resource "coderd_group" "example" {
 - `created_at` (Number) Unix timestamp when the organization was created.
 - `members` (Set of String) Members of the organization, by ID
 - `updated_at` (Number) Unix timestamp when the organization was last updated.
-- `workspace_sharing` (String) Workspace sharing setting for the organization. Valid values are `everyone` and `none`.
+- `workspace_sharing` (String) Whose workspaces in the organization can be shared: `everyone`, `service_accounts` or `none`.
