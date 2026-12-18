@@ -460,11 +460,12 @@ func TestAccAgentsMCPServerResource(t *testing.T) {
 	skipUnlessAgentsMCPServerEndpoint(ctx, t, client, organizations[0].ID)
 
 	minimal := testAccAgentsMCPServerResourceConfig{
-		URL:         client.URL.String(),
-		Token:       client.SessionToken(),
-		DisplayName: "MCP Acceptance",
-		Slug:        "mcp-acceptance",
-		ServerURL:   "https://mcp.example.com/v1",
+		URL:            client.URL.String(),
+		Token:          client.SessionToken(),
+		OrganizationID: organizations[0].ID.String(),
+		DisplayName:    "MCP Acceptance",
+		Slug:           "mcp-acceptance",
+		ServerURL:      "https://mcp.example.com/v1",
 	}
 	updated := minimal
 	updated.DisplayName = "MCP Acceptance Updated"
@@ -743,10 +744,11 @@ func TestAccAgentsMCPServerResourceACL(t *testing.T) {
 
 	const addr = "coderd_agents_mcp_server.test"
 	base := testAccAgentsMCPServerResourceConfig{
-		URL:         client.URL.String(),
-		DisplayName: "MCP ACL",
-		Slug:        "mcp-acl",
-		ServerURL:   "https://mcp.example.com/v1",
+		URL:            client.URL.String(),
+		OrganizationID: org.ID.String(),
+		DisplayName:    "MCP ACL",
+		Slug:           "mcp-acl",
+		ServerURL:      "https://mcp.example.com/v1",
 	}
 	onlyAs := func(token string, user uuid.UUID) string {
 		cfg := base
@@ -956,6 +958,7 @@ func skipUnlessAgentsMCPServerEndpoint(ctx context.Context, t *testing.T, client
 type testAccAgentsMCPServerResourceConfig struct {
 	URL                string
 	Token              string
+	OrganizationID     string
 	DisplayName        string
 	Slug               string
 	ServerURL          string
@@ -981,9 +984,10 @@ provider "coderd" {
 }
 
 resource "coderd_agents_mcp_server" "test" {
-  display_name = "{{.DisplayName}}"
-  slug         = "{{.Slug}}"
-  url          = "{{.ServerURL}}"
+  organization_id = "{{.OrganizationID}}"
+  display_name    = "{{.DisplayName}}"
+  slug            = "{{.Slug}}"
+  url             = "{{.ServerURL}}"
 {{- if .Description }}
   description = "{{.Description}}"
 {{- end }}
