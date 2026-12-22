@@ -20,7 +20,8 @@ resource "coderd_user" "audit" {
   password   = data.vault_password.auditor.value
 }
 
-// Ensure the admin account is suspended
+// Ensure the admin account is suspended. Import the account first: creating a
+// user with `login_type = "password"` also needs a `password`.
 resource "coderd_user" "admin" {
   username   = "admin"
   suspended  = true
