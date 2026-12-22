@@ -35,8 +35,9 @@ data "coderd_user" "admin" {
 }
 
 resource "coderd_user" "manager" {
-  username = "Manager"
-  email    = "manager@example.com"
+  username   = "Manager"
+  email      = "manager@example.com"
+  login_type = "oidc"
 }
 
 resource "coderd_group" "bosses" {

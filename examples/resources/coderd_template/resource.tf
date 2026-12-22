@@ -7,9 +7,10 @@ variable "COMMIT_SHA" {
 }
 
 resource "coderd_user" "coder1" {
-  username = "coder1"
-  name     = "Coder One"
-  email    = "coder1@coder.com"
+  username   = "coder1"
+  name       = "Coder One"
+  email      = "coder1@coder.com"
+  login_type = "oidc"
 }
 
 resource "coderd_template" "ubuntu-main" {

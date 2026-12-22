@@ -1,6 +1,9 @@
 package provider
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"regexp"
 	"strings"
@@ -240,6 +243,116 @@ func TestAccUserResource(t *testing.T) {
 				// An account cannot delete itself, so the first user destroys it.
 				{
 					Config: cfgFirstUser.String(t),
+				},
+			},
+		})
+	})
+}
+
+// A replacement deletes the account first, so a user that cannot be created
+// must fail the plan. Coder v2.36.0 changed existing users from login_type
+// "none" to "password" and stopped creating new ones.
+func TestAccUserResourceUncreatable(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("Acceptance tests are disabled.")
+	}
+
+	t.Run("NewUser", func(t *testing.T) {
+		t.Parallel()
+		for version, expectError := range map[string]*regexp.Regexp{
+			"v2.35.4": nil,
+			"v2.36.0": regexp.MustCompile(`Login Type Requires a Service Account`),
+		} {
+			t.Run(version, func(t *testing.T) {
+				t.Parallel()
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					if r.URL.Path == "/api/v2/buildinfo" {
+						_ = json.NewEncoder(w).Encode(codersdk.BuildInfoResponse{Version: version})
+						return
+					}
+					_ = json.NewEncoder(w).Encode(codersdk.User{OrganizationIDs: []uuid.UUID{uuid.New()}})
+				}))
+				defer srv.Close()
+
+				resource.Test(t, resource.TestCase{
+					IsUnitTest:               true,
+					ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+					Steps: []resource.TestStep{{
+						Config: testAccUserResourceConfig{
+							URL:      srv.URL,
+							Token:    "token",
+							Username: new("example"),
+							Email:    new("example@coder.com"),
+						}.String(t),
+						PlanOnly:           true,
+						ExpectNonEmptyPlan: expectError == nil,
+						ExpectError:        expectError,
+					}},
+				})
+			})
+		}
+	})
+
+	t.Run("ExistingUser", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		client := integration.StartCoder(ctx, t, "user_uncreatable_acc")
+		user, err := client.CreateUserWithOrgs(ctx, codersdk.CreateUserRequestWithOrgs{
+			Email:           "example@coder.com",
+			Username:        "example",
+			Password:        "SomeSecurePassword!",
+			UserLoginType:   codersdk.LoginTypePassword,
+			OrganizationIDs: []uuid.UUID{accDefaultOrganizationID(ctx, t, client)},
+		})
+		require.NoError(t, err)
+
+		omitted := testAccUserResourceConfig{
+			URL:      client.URL.String(),
+			Token:    client.SessionToken(),
+			Username: new(user.Username),
+			Email:    new(user.Email),
+		}
+		renamed := omitted
+		renamed.Name = new("Example User")
+		explicit := renamed
+		explicit.LoginType = new("none")
+		replaced := renamed
+		replaced.LoginType = new("password")
+		replaced.Email = new("example-new@coder.com")
+
+		resource.Test(t, resource.TestCase{
+			IsUnitTest:               true,
+			PreCheck:                 func() { testAccPreCheck(t) },
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{
+					Config:             omitted.String(t),
+					ResourceName:       "coderd_user.test",
+					ImportState:        true,
+					ImportStatePersist: true,
+					ImportStateId:      user.Username,
+				},
+				{
+					Config:   omitted.String(t),
+					PlanOnly: true,
+				},
+				{
+					Config: renamed.String(t),
+					ConfigStateChecks: []statecheck.StateCheck{
+						statecheck.ExpectKnownValue("coderd_user.test", tfjsonpath.New("login_type"), knownvalue.StringExact("password")),
+					},
+				},
+				{
+					Config:      explicit.String(t),
+					PlanOnly:    true,
+					ExpectError: regexp.MustCompile(`Login Type Requires a Service Account`),
+				},
+				{
+					Config:      replaced.String(t),
+					PlanOnly:    true,
+					ExpectError: regexp.MustCompile(`Password is required`),
 				},
 			},
 		})
