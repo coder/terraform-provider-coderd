@@ -1,13 +1,13 @@
 // Provider populated from environemnt variables
 provider "coderd" {}
 
-// Create a bot user for Jenkins
-resource "coderd_user" "jenkins" {
-  username   = "jenkins"
-  name       = "Jenkins CI/CD"
-  email      = "ci@example.com"
+// Create a user who logs in with OIDC
+resource "coderd_user" "developer" {
+  username   = "developer"
+  name       = "Developer"
+  email      = "developer@example.com"
   roles      = ["template-admin"]
-  login_type = "none"
+  login_type = "oidc"
 }
 
 // Keep the password of a user account up to date from an external source
@@ -22,13 +22,14 @@ resource "coderd_user" "audit" {
 
 // Ensure the admin account is suspended
 resource "coderd_user" "admin" {
-  username  = "admin"
-  suspended = true
-  email     = "admin@example.com"
+  username   = "admin"
+  suspended  = true
+  email      = "admin@example.com"
+  login_type = "password"
 }
 
-// Create a service account for automation (Premium). Unlike a `login_type =
-// none` user, a service account has no email and does not consume a user seat.
+// Create a service account for automation (Premium). A service account has no
+// email and does not consume a user seat.
 resource "coderd_user" "automation" {
   username           = "automation"
   name               = "Automation"

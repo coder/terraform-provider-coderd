@@ -2,15 +2,17 @@
 provider "coderd" {}
 
 resource "coderd_user" "coder1" {
-  username = "coder1"
-  name     = "Coder One"
-  email    = "coder1@coder.com"
+  username   = "coder1"
+  name       = "Coder One"
+  email      = "coder1@coder.com"
+  login_type = "oidc"
 }
 
 resource "coderd_user" "coder2" {
-  username = "coder2"
-  name     = "Coder One"
-  email    = "coder2@coder.com"
+  username   = "coder2"
+  name       = "Coder One"
+  email      = "coder2@coder.com"
+  login_type = "oidc"
 }
 
 // Add two users to the group by their ID.

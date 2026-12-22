@@ -16,13 +16,13 @@ A user on the Coder deployment.
 // Provider populated from environemnt variables
 provider "coderd" {}
 
-// Create a bot user for Jenkins
-resource "coderd_user" "jenkins" {
-  username   = "jenkins"
-  name       = "Jenkins CI/CD"
-  email      = "ci@example.com"
+// Create a user who logs in with OIDC
+resource "coderd_user" "developer" {
+  username   = "developer"
+  name       = "Developer"
+  email      = "developer@example.com"
   roles      = ["template-admin"]
-  login_type = "none"
+  login_type = "oidc"
 }
 
 // Keep the password of a user account up to date from an external source
@@ -37,13 +37,14 @@ resource "coderd_user" "audit" {
 
 // Ensure the admin account is suspended
 resource "coderd_user" "admin" {
-  username  = "admin"
-  suspended = true
-  email     = "admin@example.com"
+  username   = "admin"
+  suspended  = true
+  email      = "admin@example.com"
+  login_type = "password"
 }
 
-// Create a service account for automation (Premium). Unlike a `login_type =
-// none` user, a service account has no email and does not consume a user seat.
+// Create a service account for automation (Premium). A service account has no
+// email and does not consume a user seat.
 resource "coderd_user" "automation" {
   username           = "automation"
   name               = "Automation"
@@ -62,8 +63,8 @@ resource "coderd_user" "automation" {
 ### Optional
 
 - `email` (String) Email address of the user. Required unless `is_service_account` is `true`, in which case it must be omitted (service accounts have no email).
-- `is_service_account` (Boolean) Whether the user is a service account. Service accounts are admin-managed accounts that cannot log in interactively: they have no password or email and use `login_type` `none`. Unlike a regular `login_type = none` user, a service account does not consume a licensed user seat. Changing this attribute forces replacement.
-- `login_type` (String) Type of login for the user. Valid types are `none`, `password`, `github`, and `oidc`.
+- `is_service_account` (Boolean) Whether the user is a service account. Service accounts are admin-managed accounts that cannot log in interactively: they have no password or email and use `login_type` `none`. A service account does not consume a licensed user seat. Changing this attribute forces replacement.
+- `login_type` (String) Type of login for the user. Valid types are `none`, `password`, `github`, and `oidc`. Defaults to `none` for a new user, which Coder v2.36.0 and later accept only for service accounts.
 - `name` (String) Display name of the user. Defaults to username.
 - `password` (String, Sensitive) Password for the user. Required when `login_type` is `password`. Passwords are saved into the state as plain text and should only be used for testing purposes.
 - `roles` (Set of String) Roles assigned to the user. Valid roles are `owner`, `template-admin`, `user-admin`, and `auditor`. If `null`, roles will not be managed by Terraform, and this attribute reports the roles the user has. This attribute must be null if the user is an OIDC user and role sync is configured
