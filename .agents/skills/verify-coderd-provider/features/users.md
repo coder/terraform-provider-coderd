@@ -40,7 +40,7 @@ Preconditions:
 
 ## Gotchas
 
-- `login_type` defaults to `none`, which current Coder (seen on v2.40.2) refuses at apply for a normal user: `Login type 'none' requires a service account`. The fixture sets `password` for that reason. Service accounts need a license.
-- `data.coderd_user.<name>.id` is planned as `null`, not as unknown, while the lookup waits for another resource. The `lookup` output therefore shows `id -> null` in every plan that changes the user. Passing that `id` to another resource in the same apply fails with `Provider produced inconsistent final plan`; use the resource's `id`.
+- A new user without `login_type` gets `none`, which Coder v2.36.0 and later accept only for service accounts. The plan then fails with `Login Type Requires a Service Account`, so the fixture sets `password`. Service accounts need a license.
+- Do not call a test user `first`. `/api/v2/users/first` is another API route, so neither the provider nor `api GET` can look that user up.
 - A new password user is `dormant` until its first activity, not `active`. Do not assert `active` after a create.
 - The API never returns a password, so an import always plans `+ password`.
