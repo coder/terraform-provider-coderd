@@ -103,7 +103,7 @@ teardown() {
 }
 
 cmd_up() {
-  local tool image port
+  local tool image port response
   for tool in docker terraform go curl jq git; do
     command -v "$tool" >/dev/null || die "$tool is not on PATH"
   done
@@ -161,8 +161,8 @@ TFRC
     request POST /api/v2/users/login | jq -j .session_token >"$RUN/secret/token"
   { printf 'Coder-Session-Token: '; cat "$RUN/secret/token"; } >"$RUN/secret/header"
   if [ -n "${CODER_ENTERPRISE_LICENSE:-}" ]; then
-    jq -n '{license: env.CODER_ENTERPRISE_LICENSE}' | request POST /api/v2/licenses >/dev/null ||
-      die "Coder refused CODER_ENTERPRISE_LICENSE"
+    response=$(jq -n '{license: env.CODER_ENTERPRISE_LICENSE}' | request POST /api/v2/licenses) ||
+      die "Coder refused CODER_ENTERPRISE_LICENSE: $(jq -r '[.message, .detail] | map(values) | join(" ")' <<<"$response")"
   fi
   wait_for 60 "a provisioner daemon" provisioner_ready
 
