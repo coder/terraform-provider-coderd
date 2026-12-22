@@ -66,10 +66,12 @@ func (d *UserDataSource) Schema(ctx context.Context, req datasource.SchemaReques
 				CustomType:          UUIDType,
 				MarkdownDescription: "The ID of the user to retrieve. This field will be populated if a username or email is supplied.",
 				Optional:            true,
+				Computed:            true,
 			},
 			"username": schema.StringAttribute{
 				MarkdownDescription: "The username of the user to retrieve. This field will be populated if an ID or email is supplied.",
 				Optional:            true,
+				Computed:            true,
 				Validators: []validator.String{
 					stringvalidator.LengthAtLeast(1),
 				},
