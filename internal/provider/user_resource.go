@@ -16,11 +16,11 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
+	"golang.org/x/mod/semver"
 
 	"github.com/coder/coder/v2/codersdk"
 	"github.com/coder/terraform-provider-coderd/internal/codersdkvalidator"
@@ -30,6 +30,11 @@ import (
 var _ resource.Resource = &UserResource{}
 var _ resource.ResourceWithImportState = &UserResource{}
 var _ resource.ResourceWithValidateConfig = &UserResource{}
+var _ resource.ResourceWithModifyPlan = &UserResource{}
+
+// loginTypeNoneRestrictedVersion is the first Coder version that accepts
+// login_type "none" only for service accounts.
+const loginTypeNoneRestrictedVersion = "2.36.0"
 
 func NewUserResource() resource.Resource {
 	return &UserResource{}
@@ -110,14 +115,17 @@ func (r *UserResource) Schema(ctx context.Context, req resource.SchemaRequest, r
 				},
 			},
 			"login_type": schema.StringAttribute{
-				MarkdownDescription: "Type of login for the user. Valid types are `none`, `password`, `github`, and `oidc`.",
-				Computed:            true,
-				Optional:            true,
+				MarkdownDescription: "Type of login for the user. Valid types are `none`, `password`, `github`, and `oidc`. " +
+					"Defaults to `none` for a new user, which Coder v" + loginTypeNoneRestrictedVersion + " and later accept only for service accounts.",
+				Computed: true,
+				Optional: true,
 				Validators: []validator.String{
 					stringvalidator.OneOf("none", "password", "github", "oidc"),
 				},
-				Default: stringdefault.StaticString("none"),
+				// ModifyPlan sets the default. A schema default would also apply to
+				// an existing user whose login type changed in Coder.
 				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
 					stringplanmodifier.RequiresReplaceIfConfigured(),
 				},
 			},
@@ -133,7 +141,7 @@ func (r *UserResource) Schema(ctx context.Context, req resource.SchemaRequest, r
 				Default:             booldefault.StaticBool(false),
 			},
 			"is_service_account": schema.BoolAttribute{
-				MarkdownDescription: "Whether the user is a service account. Service accounts are admin-managed accounts that cannot log in interactively: they have no password or email and use `login_type` `none`. Unlike a regular `login_type = none` user, a service account does not consume a licensed user seat. Changing this attribute forces replacement.",
+				MarkdownDescription: "Whether the user is a service account. Service accounts are admin-managed accounts that cannot log in interactively: they have no password or email and use `login_type` `none`. A service account does not consume a licensed user seat. Changing this attribute forces replacement.",
 				Computed:            true,
 				Optional:            true,
 				Default:             booldefault.StaticBool(false),
@@ -203,6 +211,63 @@ func (r *UserResource) ValidateConfig(ctx context.Context, req resource.Validate
 	}
 }
 
+// ModifyPlan sets the default login type of a new user, and fails the plan if
+// the user cannot be created with its login type. Terraform plans a replacement
+// as a create too, so this also runs before an existing account is deleted.
+func (r *UserResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() || !req.State.Raw.IsNull() {
+		return
+	}
+
+	var configLoginType, loginType, password types.String
+	var isServiceAccount types.Bool
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("login_type"), &configLoginType)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("login_type"), &loginType)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("password"), &password)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("is_service_account"), &isServiceAccount)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if configLoginType.IsNull() {
+		loginType = types.StringValue("none")
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("login_type"), loginType)...)
+	}
+
+	if loginType.IsUnknown() {
+		return
+	}
+
+	if loginType.ValueString() == string(codersdk.LoginTypePassword) {
+		if password.IsNull() {
+			resp.Diagnostics.AddAttributeError(path.Root("password"), "Missing Required Attribute",
+				"Password is required when `login_type` is `password`.")
+		}
+		return
+	}
+	if !password.IsNull() && !password.IsUnknown() {
+		resp.Diagnostics.AddAttributeError(path.Root("password"), "Invalid Attribute Combination",
+			"Password is only allowed when `login_type` is `password`.")
+		return
+	}
+
+	if r.data == nil || loginType.ValueString() != "none" || isServiceAccount.IsUnknown() || isServiceAccount.ValueBool() {
+		return
+	}
+	buildInfo, err := r.data.Client.BuildInfo(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to get the Coder version, got error: %s", err))
+		return
+	}
+	if semver.Compare(buildInfo.CanonicalVersion(), "v"+loginTypeNoneRestrictedVersion) < 0 {
+		return
+	}
+	resp.Diagnostics.AddAttributeError(path.Root("login_type"),
+		"Login Type Requires a Service Account",
+		"Coder v"+loginTypeNoneRestrictedVersion+" and later accept `login_type = \"none\"`, the default for a new user, only for service accounts.\n\n"+
+			"For a new user, set `login_type` to `password`, `github` or `oidc`, or set `is_service_account = true`.\n\n"+
+			"For a user that already exists, set `login_type = \"password\"`: upgrading Coder changed it from `none`.")
+}
+
 func (r *UserResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var data UserResourceModel
 
@@ -226,14 +291,6 @@ func (r *UserResource) Create(ctx context.Context, req resource.CreateRequest, r
 
 	tflog.Info(ctx, "creating user")
 	loginType := codersdk.LoginType(data.LoginType.ValueString())
-	if loginType == codersdk.LoginTypePassword && data.Password.IsNull() {
-		resp.Diagnostics.AddError("Data Error", "Password is required when login_type is 'password'")
-		return
-	}
-	if loginType != codersdk.LoginTypePassword && !data.Password.IsNull() {
-		resp.Diagnostics.AddError("Data Error", "Password is only allowed when login_type is 'password'")
-		return
-	}
 	user, err := client.CreateUserWithOrgs(ctx, codersdk.CreateUserRequestWithOrgs{
 		Email:           data.Email.ValueString(),
 		Username:        data.Username.ValueString(),

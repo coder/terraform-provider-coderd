@@ -174,6 +174,51 @@ func TestAccUserDataSource(t *testing.T) {
 			},
 		})
 	})
+	// Terraform plans the lookup before it knows the identifier, so whatever the
+	// config leaves out must be planned as unknown, not as null.
+	t.Run("UnknownIdentifierOk", func(t *testing.T) {
+		resource.Test(t, resource.TestCase{
+			IsUnitTest:               true,
+			PreCheck:                 func() { testAccPreCheck(t) },
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{
+					Config: fmt.Sprintf(`
+provider coderd {
+	url   = %q
+	token = %q
+}
+
+resource "terraform_data" "user" {
+	input = {
+		id       = %q
+		username = %q
+	}
+}
+
+data "coderd_user" "by_username" {
+	username = terraform_data.user.output.username
+}
+
+data "coderd_user" "by_id" {
+	id = terraform_data.user.output.id
+}
+
+resource "terraform_data" "lookup" {
+	input = {
+		id       = data.coderd_user.by_username.id
+		username = data.coderd_user.by_id.username
+	}
+}
+`, client.URL.String(), client.SessionToken(), user.ID.String(), user.Username),
+					Check: resource.ComposeAggregateTestCheckFunc(
+						resource.TestCheckResourceAttr("terraform_data.lookup", "output.id", user.ID.String()),
+						resource.TestCheckResourceAttr("terraform_data.lookup", "output.username", user.Username),
+					),
+				},
+			},
+		})
+	})
 	t.Run("UserByEmailNotFound", func(t *testing.T) {
 		cfg := testAccUserDataSourceConfig{
 			URL:   client.URL.String(),
