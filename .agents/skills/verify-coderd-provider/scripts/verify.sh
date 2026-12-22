@@ -63,7 +63,8 @@ build_provider() {
 request() {
   local auth=()
   [ -e "$RUN/secret/header" ] && auth=(-H "@$RUN/secret/header")
-  curl -sS --fail-with-body --max-time 60 -X "$1" "${auth[@]}" \
+  # Bash before 4.4 (macOS ships 3.2) calls a plain "${auth[@]}" unbound when empty.
+  curl -sS --fail-with-body --max-time 60 -X "$1" ${auth[@]+"${auth[@]}"} \
     -H 'Content-Type: application/json' --data-binary @- "$(jq -r .url "$RUN/run.json")$2"
 }
 
