@@ -10,6 +10,7 @@
 - `group-update` changes the quota in place. **Licensed.**
 - `group-import` adopts a group. **Licensed.**
 - `org-create` creates an organization and looks it up. **Premium.**
+- `org-import` adopts an organization. **Premium.**
 
 ## How to get to it (user POV)
 
@@ -35,10 +36,10 @@ With a Premium license, use the fixture as it is. With an Enterprise license, fi
 - **No-op.** Run `verify.sh tf groups-and-organizations plan -detailed-exitcode`. Exit code 0.
 - **Update.** Run `verify.sh tf groups-and-organizations apply -auto-approve -var quota_allowance=20`. `1 changed`; the readback shows 20.
 - **Import.** Run `verify.sh tf groups-and-organizations state rm coderd_group.engineering`, then `verify.sh tf groups-and-organizations import coderd_group.engineering coder/engineering`, then `verify.sh tf groups-and-organizations plan -detailed-exitcode -var quota_allowance=20`. Exit code 2: the plan adds `members`, because an import leaves them unmanaged. Run `verify.sh tf groups-and-organizations apply -auto-approve -var quota_allowance=20`, `1 changed`, and the same plan again. Exit code 0.
+- **Import the organization. Premium.** Run `verify.sh tf groups-and-organizations state rm coderd_organization.research`, then `verify.sh tf groups-and-organizations import coderd_organization.research research`, then `verify.sh tf groups-and-organizations plan -detailed-exitcode -var quota_allowance=20`. Exit code 0.
 - **Destroy.** Run `verify.sh tf groups-and-organizations destroy -auto-approve`, then read both back. `3 destroyed`, then HTTP 404 for each.
 
 ## Gotchas
 
-- **`org-create` has never been run**, because it needs a Premium license; the group steps ran with an Enterprise one. On the first Premium run, correct what differs and delete this line.
 - `plan` succeeds without a license. The refusal comes only at apply, after resources that need no license were created.
 - A group named `Everyone` exists in every organization. Do not count groups to prove a create.
