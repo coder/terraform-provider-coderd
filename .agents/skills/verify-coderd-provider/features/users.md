@@ -40,7 +40,7 @@ Preconditions:
 
 ## Gotchas
 
-- A new user without `login_type` gets `none`, which Coder v2.36.0 and later accept only for service accounts. The plan then fails with `Login Type Requires a Service Account`, so the fixture sets `password`. Service accounts need a license.
+- A new user without `login_type` gets `none`, which Coder v2.36.0 and later accept only for service accounts. The plan then fails with `Login Type Requires a Service Account`, so the fixture sets `password`. Service accounts need a Premium license.
 - Do not call a test user `first`. `/api/v2/users/first` is another API route, so neither the provider nor `api GET` can look that user up.
 - A new password user is `dormant` until its first activity, not `active`. Do not assert `active` after a create.
 - The API never returns a password, so an import always plans `+ password`.

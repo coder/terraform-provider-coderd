@@ -190,7 +190,9 @@ cmd_doctor() {
   echo "coder     $url $(request GET /api/v2/buildinfo </dev/null 2>/dev/null | jq -r .version)"
   echo "terraform $(jq -r .terraform "$RUN/run.json")"
   echo "license   $(request GET /api/v2/entitlements </dev/null 2>/dev/null |
-    jq -r 'if .has_license then "yes" else "no (Premium features are off)" end')"
+    jq -r 'if .has_license | not then "no (licensed features are off)"
+      elif .features.multiple_organizations.enabled then "Premium"
+      else "Enterprise (organizations, custom roles and service accounts are off)" end')"
   check "postgres container is running" running postgres
   check "coder container is running" running coder
   check "$url belongs to this run" owns_port

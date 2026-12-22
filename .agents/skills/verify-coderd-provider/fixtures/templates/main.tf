@@ -21,7 +21,7 @@ variable "active" {
   default = "stable"
 }
 
-# The data source reads the template ACL, which needs a Premium license.
+# The data source reads the template ACL, which needs a license.
 variable "lookup" {
   type    = bool
   default = false

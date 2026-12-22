@@ -7,7 +7,7 @@ The maintained source for verifying what a user of the provider sees. Read this 
 - `verify.sh up` finished and `verify.sh doctor` exits 0.
 - The deployment has one user, `admin`, and one organization, `coder`. No fixture has been applied.
 - `verify.sh` means `.agents/skills/verify-coderd-provider/scripts/verify.sh`.
-- Doctor's `license` line says which recipes can run. Steps marked **Licensed** need `CODER_ENTERPRISE_LICENSE` at `up`.
+- Doctor's `license` line says which recipes can run. Steps marked **Licensed** need an Enterprise or Premium license in `CODER_ENTERPRISE_LICENSE` at `up`; steps marked **Premium** need a Premium one.
 
 ## Driving conventions
 
@@ -19,7 +19,7 @@ The maintained source for verifying what a user of the provider sees. Read this 
 
 - Name the feature ID and the evidence file for each claim.
 - Report a step you could not run with the command you tried and the precondition that was missing.
-- Do not report a **Licensed** step as verified because its unlicensed refusal was.
+- Do not report a **Licensed** or **Premium** step as verified because its unlicensed refusal was.
 
 ## Feature entry contract
 
@@ -30,7 +30,7 @@ Each file has an H1, one paragraph on the behavior, then exactly four H2s: `Sub-
 - [Users](./users.md): create, update, drift, import, replacement, validation, deletion. No license needed.
 - [Templates](./templates.md): versions, promotion, import, deletion; ACL and data source with a license.
 - [Agents](./agents.md): AI provider, models, default model, system prompt, MCP server, skill. No license needed.
-- [Groups and organizations](./groups-and-organizations.md): needs a license; without one, only the refusal.
+- [Groups and organizations](./groups-and-organizations.md): groups need a license, organizations a Premium one; without it, only the refusal.
 - [Provider configuration](./provider-configuration.md): URL, token, headers and their errors. No license needed.
 
 ## Not mapped yet

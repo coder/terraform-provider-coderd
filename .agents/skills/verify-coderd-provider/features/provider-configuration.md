@@ -41,4 +41,4 @@ Preconditions:
 - An invalid or unreachable deployment fails under the title `default_organization_id`, because looking that up is the first request. Read the text below the title.
 - `-var url=` does not test a missing URL: an empty string falls back to the environment.
 - A header cannot replace the session token: the provider's own `Coder-Session-Token` comes first. Use `Cookie` as above.
-- `CODER_HEADER` and `default_organization_id` have no step here. `verify.sh tf` drops `CODER_HEADER`, and a second organization needs a license.
+- `CODER_HEADER` and `default_organization_id` have no step here. `verify.sh tf` drops `CODER_HEADER`, and a second organization needs a Premium license.

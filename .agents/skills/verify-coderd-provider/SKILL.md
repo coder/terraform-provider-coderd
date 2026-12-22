@@ -26,7 +26,7 @@ It is ready when it prints `run <id> is up` and doctor's checks all say `ok`. Th
 Options, as environment variables of `up`:
 
 - `CODER_VERSION=v2.38.13` runs an older Coder, for a `<name>MinVersion` check. The default is `latest`; doctor prints the version you got.
-- `CODER_ENTERPRISE_LICENSE` is installed if it is set. Without it, Premium features are off.
+- `CODER_ENTERPRISE_LICENSE` is installed if it is set. Without it, licensed features are off. An Enterprise license leaves organizations, custom roles and service accounts off.
 - `CODER_EXPERIMENTS=oauth2` enables experiments.
 - `CODERD_VERIFY_ROOT` moves the run directories out of `$TMPDIR/coderd-verify`. Set it for every command, not only for `up`.
 
