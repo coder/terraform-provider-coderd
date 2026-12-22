@@ -166,9 +166,9 @@ TFRC
   fi
   wait_for 60 "a provisioner daemon" provisioner_ready
 
+  cmd_doctor
   trap - EXIT
   echo "run $RUN_ID is up"
-  cmd_doctor
 }
 
 cmd_doctor() {
