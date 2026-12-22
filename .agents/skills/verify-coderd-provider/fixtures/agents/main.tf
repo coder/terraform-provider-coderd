@@ -1,0 +1,85 @@
+terraform {
+  required_providers {
+    coderd = {
+      source = "coder/coderd"
+    }
+  }
+}
+
+variable "context_limit" {
+  type    = number
+  default = 200000
+}
+
+variable "default" {
+  type    = string
+  default = "sonnet"
+}
+
+variable "system_prompt" {
+  type    = string
+  default = "Prefer small, reviewable changes."
+}
+
+data "coderd_organization" "default" {
+  is_default = true
+}
+
+resource "coderd_ai_provider" "anthropic" {
+  type     = "anthropic"
+  name     = "verify-anthropic"
+  base_url = "https://api.anthropic.com/"
+
+  # Not a real key. Coder stores it without calling Anthropic.
+  api_key_wo         = "sk-ant-api03-not-a-real-key"
+  api_key_wo_version = 1
+}
+
+resource "coderd_agents_model" "opus" {
+  ai_provider_id = coderd_ai_provider.anthropic.id
+  model          = "claude-opus-4-8"
+  display_name   = "Claude Opus 4.8"
+  context_limit  = 1000000
+}
+
+resource "coderd_agents_model" "sonnet" {
+  ai_provider_id = coderd_ai_provider.anthropic.id
+  model          = "claude-sonnet-4-6"
+  display_name   = "Claude Sonnet 4.6"
+  context_limit  = var.context_limit
+
+  model_config = jsonencode({
+    max_output_tokens = 8192
+  })
+}
+
+resource "coderd_agents_default_model" "default" {
+  organization_id = data.coderd_organization.default.id
+  model_id        = var.default == "sonnet" ? coderd_agents_model.sonnet.id : coderd_agents_model.opus.id
+}
+
+resource "coderd_agents_system_prompt" "this" {
+  system_prompt                 = var.system_prompt
+  include_default_system_prompt = true
+}
+
+resource "coderd_agents_mcp_server" "search" {
+  organization_id = data.coderd_organization.default.id
+  display_name    = "Internal Search"
+  slug            = "internal-search"
+  url             = "https://mcp.example.com/v1"
+  enabled         = true
+}
+
+resource "coderd_agents_skill" "deploy_checklist" {
+  organization_id = data.coderd_organization.default.id
+  name            = "deploy-checklist"
+  content         = <<-EOT
+    ---
+    name: deploy-checklist
+    description: Checks to run before a production deploy.
+    ---
+
+    Check that CI is green on main before you deploy.
+  EOT
+}
