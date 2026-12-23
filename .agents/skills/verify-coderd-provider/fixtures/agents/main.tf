@@ -21,6 +21,17 @@ variable "system_prompt" {
   default = "Prefer small, reviewable changes."
 }
 
+variable "organization_prompt" {
+  type    = string
+  default = "Use the platform templates."
+}
+
+# Needs a Premium license.
+variable "second_organization" {
+  type    = bool
+  default = false
+}
+
 data "coderd_organization" "default" {
   is_default = true
 }
@@ -61,6 +72,22 @@ resource "coderd_agents_default_model" "default" {
 resource "coderd_agents_system_prompt" "this" {
   system_prompt                 = var.system_prompt
   include_default_system_prompt = true
+}
+
+resource "coderd_agents_organization_system_prompt" "default" {
+  organization_id = data.coderd_organization.default.id
+  system_prompt   = var.organization_prompt
+}
+
+resource "coderd_organization" "second" {
+  count = var.second_organization ? 1 : 0
+  name  = "second"
+}
+
+resource "coderd_agents_organization_system_prompt" "second" {
+  count           = var.second_organization ? 1 : 0
+  organization_id = coderd_organization.second[0].id
+  system_prompt   = "Use the second organization's templates."
 }
 
 resource "coderd_agents_mcp_server" "search" {

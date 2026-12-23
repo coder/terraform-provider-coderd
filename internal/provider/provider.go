@@ -239,6 +239,7 @@ func (p *CoderdProvider) Resources(ctx context.Context) []func() resource.Resour
 		NewAgentsSkillResource,
 		NewAgentsDefaultModelResource,
 		NewAgentsSystemPromptResource,
+		NewAgentsOrganizationSystemPromptResource,
 		NewOAuth2ProviderSettingsResource,
 	}
 }
