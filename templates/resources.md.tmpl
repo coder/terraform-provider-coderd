@@ -1,9 +1,9 @@
 {{- $subcategory := "" -}}
-{{- if or (eq .Name "coderd_agents_default_model") (eq .Name "coderd_agents_mcp_server") (eq .Name "coderd_agents_model") (eq .Name "coderd_agents_skill") (eq .Name "coderd_agents_system_prompt") -}}
+{{- if or (eq .Name "coderd_agents_default_model") (eq .Name "coderd_agents_mcp_server") (eq .Name "coderd_agents_model") (eq .Name "coderd_agents_model_override") (eq .Name "coderd_agents_organization_system_prompt") (eq .Name "coderd_agents_settings") (eq .Name "coderd_agents_skill") (eq .Name "coderd_agents_skill_settings") (eq .Name "coderd_agents_system_prompt") -}}
 {{- $subcategory = "Agents" -}}
 {{- else if or (eq .Name "coderd_ai_provider") (eq .Name "coderd_ai_model_price") (eq .Name "coderd_ai_group_budget") (eq .Name "coderd_ai_user_budget_override") -}}
 {{- $subcategory = "AI Governance" -}}
-{{- else if or (eq .Name "coderd_experiment_rule") (eq .Name "coderd_license") (eq .Name "coderd_notification_template_method") (eq .Name "coderd_oauth2_provider_settings") (eq .Name "coderd_provisioner_key") (eq .Name "coderd_workspace_proxy") -}}
+{{- else if or (eq .Name "coderd_appearance") (eq .Name "coderd_experiment_rule") (eq .Name "coderd_license") (eq .Name "coderd_notification_template_method") (eq .Name "coderd_oauth2_provider_settings") (eq .Name "coderd_provisioner_key") (eq .Name "coderd_workspace_proxy") -}}
 {{- $subcategory = "Deployment" -}}
 {{- else if or (eq .Name "coderd_group") (eq .Name "coderd_organization") (eq .Name "coderd_organization_group_sync") (eq .Name "coderd_organization_sync_settings") (eq .Name "coderd_user") -}}
 {{- $subcategory = "Identity & Access Management" -}}

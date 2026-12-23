@@ -37,7 +37,7 @@ make build && go test ./integration -run 'TestIntegration/template-test' -count=
 
 **Naming.** Terraform resource types are prefixed with the Coder feature area they belong to so related resources cluster together in configs and docs. Prefer an existing prefix over inventing a new one:
 
-- `coderd_agents_*` — Coder Agents feature area (`coderd_agents_default_model`, `coderd_agents_mcp_server`, `coderd_agents_model`, `coderd_agents_model_override`, `coderd_agents_organization_system_prompt`, `coderd_agents_skill`, `coderd_agents_skill_settings`, `coderd_agents_system_prompt`).
+- `coderd_agents_*` — Coder Agents feature area (`coderd_agents_default_model`, `coderd_agents_mcp_server`, `coderd_agents_model`, `coderd_agents_model_override`, `coderd_agents_organization_system_prompt`, `coderd_agents_settings`, `coderd_agents_skill`, `coderd_agents_skill_settings`, `coderd_agents_system_prompt`).
 - `coderd_organization_*` — organization-scoped settings (`coderd_organization_group_sync`, `coderd_organization_sync_settings`).
 - `coderd_oauth2_*`, `coderd_workspace_*`, etc. follow the same rule.
 
@@ -45,7 +45,7 @@ The Go file, the `TypeName` (`req.ProviderTypeName + "_<name>"`), the `examples/
 
 1. Create `internal/provider/<name>_resource.go` — model struct, `Schema`, `Configure`, CRUD, and validators (implement the framework `Resource` interface). Add an `id` only when Coder assigns the object one, not one that repeats other attributes (#452).
 2. Register it by adding `New<Name>Resource` to the slice returned by `Resources(ctx)` in `internal/provider/provider.go`.
-3. Add an example to `examples/resources/coderd_<name>/resource.tf` (plus `import.sh` if importable) — `docs/` is generated from these, so a missing example means missing/incorrect docs.
+3. Add an example to `examples/resources/coderd_<name>/resource.tf` (plus `import.sh` if importable) — `docs/` is generated from these, so a missing example means missing/incorrect docs. Add the resource to a subcategory in `templates/resources.md.tmpl`, or the registry lists it outside every group.
 4. Implement `ResourceWithImportState` if the resource is importable, and document the import ID format (UUID vs name vs composite) in the example/schema.
 5. Gate premium features behind a `Check<X>Entitlements(ctx, features)` helper (mirror `CheckGroupEntitlements`).
 6. Add `internal/provider/<name>_resource_test.go` — a `newMockServer(...)` unit test plus a `TF_ACC=1` acceptance test (see Testing patterns).
