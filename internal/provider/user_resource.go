@@ -540,7 +540,7 @@ func (r *UserResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		_, statusErr = client.UpdateUserStatus(ctx, data.ID.ValueString(), codersdk.UserStatus("active"))
 	}
 	if statusErr != nil {
-		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update user status, got error: %s", err))
+		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update user status, got error: %s", statusErr))
 		return
 	}
 
