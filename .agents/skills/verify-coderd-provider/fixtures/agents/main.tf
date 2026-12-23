@@ -36,6 +36,11 @@ variable "explore_effort" {
   default = "low"
 }
 
+variable "retention_days" {
+  type    = number
+  default = 365
+}
+
 # Needs a Premium license.
 variable "second_organization" {
   type    = bool
@@ -88,6 +93,18 @@ resource "coderd_agents_model_override" "explore" {
   context          = "explore"
   model_id         = coderd_agents_model.sonnet.id
   reasoning_effort = var.explore_effort
+}
+
+resource "coderd_agents_settings" "this" {
+  auto_archive_days              = 90
+  retention_days                 = var.retention_days
+  allow_personal_model_overrides = true
+  plan_mode_instructions         = "End every plan with a rollback step."
+
+  advisor = {
+    max_uses_per_run  = 3
+    max_output_tokens = 0
+  }
 }
 
 resource "coderd_agents_system_prompt" "this" {
