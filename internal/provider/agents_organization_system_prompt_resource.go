@@ -19,7 +19,6 @@ var _ resource.Resource = &AgentsOrganizationSystemPromptResource{}
 var _ resource.ResourceWithImportState = &AgentsOrganizationSystemPromptResource{}
 var _ resource.ResourceWithModifyPlan = &AgentsOrganizationSystemPromptResource{}
 
-// First release serving organization chat system prompts (coder/coder#30272).
 const agentsOrganizationSystemPromptMinVersion = "2.39.0"
 
 type AgentsOrganizationSystemPromptResource struct {
@@ -41,39 +40,24 @@ func (r *AgentsOrganizationSystemPromptResource) Metadata(ctx context.Context, r
 
 func (r *AgentsOrganizationSystemPromptResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: `~> This resource is experimental. Changes are to be expected, and we recommend using it with caution in production environments.
-
-The organization instructions for Coder Agents in one organization (` + "`Admin settings → AI → Coder Agents → Organization settings`" + ` in the dashboard). When Coder creates a chat in the organization, it adds them after the deployment system prompt managed by ` + "`coderd_agents_system_prompt`" + `; they never replace it. A change applies only to chats created afterward.
-
-Declare at most one of these resources per organization; duplicate resources for the same organization silently overwrite each other.
-
-Coder sanitizes the stored prompt (strips invisible Unicode characters, normalizes line endings, collapses runs of blank lines, and trims surrounding whitespace), and this resource compares values the same way, so a trailing newline from ` + "`file(...)`" + ` does not cause drift after apply. On the first plan after an import, a configured value that differs from the live one only by sanitization shows a single in-place normalization update and then converges; use ` + "`trimspace(file(...))`" + ` to avoid even that.
-
-~> **Warning**
-If the organization instructions were configured out of band, ` + "`terraform import`" + ` this resource before the first apply. Otherwise Terraform overwrites the live value; a plan-time warning is emitted when this is about to happen.
-
-~> **Warning**
-` + "`terraform destroy`" + ` clears the organization instructions. The API has no delete operation for this setting.
-
-~> **Warning**
-This resource requires Coder version [` + agentsOrganizationSystemPromptMinVersion + `](https://github.com/coder/coder/releases/tag/v` + agentsOrganizationSystemPromptMinVersion + `) or later, and a token for a user who can edit the organization's Coder Agents models, such as an organization admin.
-`,
+		MarkdownDescription: "~> This resource is experimental. Changes are expected, and it is not recommended for production use.\n\n" +
+			"~> **Warning**\nThis resource is only compatible with Coder version [" + agentsOrganizationSystemPromptMinVersion + "](https://github.com/coder/coder/releases/tag/v" + agentsOrganizationSystemPromptMinVersion + ") and later.\n\n" +
+			"Manages the [organization instructions](https://coder.com/docs/coder-agents/platform-controls/organizations#organization-instructions-add-to-the-system-prompt) for Coder Agents. Coder adds them after the deployment system prompt (`coderd_agents_system_prompt`) in new chats.\n\n" +
+			"Use one resource per organization. If the organization already has instructions, import them before the first apply, or Terraform overwrites them.\n\n" +
+			"Destroying this resource clears the instructions.",
 		Attributes: map[string]schema.Attribute{
 			"organization_id": schema.StringAttribute{
+				MarkdownDescription: "Organization ID that owns the instructions.",
 				CustomType:          UUIDType,
-				Optional:            true,
-				Computed:            true,
-				MarkdownDescription: "The ID of the organization. Defaults to the provider default organization ID. Changing it clears the instructions of the previous organization.",
+				Required:            true,
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-					stringplanmodifier.RequiresReplaceIfConfigured(),
+					stringplanmodifier.RequiresReplace(),
 				},
 			},
 			"system_prompt": schema.StringAttribute{
-				CustomType: agentsSystemPromptTextType{},
-				Required:   true,
-				MarkdownDescription: "The organization instructions, typically `file(\"${path.module}/organization-instructions.md\")`. " +
-					"Coder rejects values larger than the deployment's `CODER_CHAT_MAX_PROMPT_BYTES` limit (128 KiB by default) after sanitization.",
+				MarkdownDescription: "Organization instructions, at most 128 KiB unless the deployment changes `CODER_CHAT_MAX_PROMPT_BYTES`.",
+				CustomType:          agentsSystemPromptTextType{},
+				Required:            true,
 			},
 		},
 	}
@@ -106,6 +90,8 @@ func (r *AgentsOrganizationSystemPromptResource) Read(ctx context.Context, req r
 	orgID := data.OrganizationID.ValueUUID()
 	prompt, err := r.Client.OrganizationChatSystemPrompt(ctx, orgID)
 	if err != nil {
+		// Coder answers 200 on this route even for a deleted organization, so
+		// a 404 must not drop the resource from state.
 		resp.Diagnostics.Append(agentsOrganizationSystemPromptDiag("read", orgID, err)...)
 		return
 	}
@@ -120,9 +106,6 @@ func (r *AgentsOrganizationSystemPromptResource) Create(ctx context.Context, req
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
 	if resp.Diagnostics.HasError() {
 		return
-	}
-	if data.OrganizationID.IsNull() || data.OrganizationID.IsUnknown() {
-		data.OrganizationID = UUIDValue(r.DefaultOrganizationID)
 	}
 
 	tflog.Trace(ctx, "creating organization chat system prompt", map[string]any{
@@ -187,35 +170,24 @@ func (r *AgentsOrganizationSystemPromptResource) ModifyPlan(ctx context.Context,
 		"coderd_agents_organization_system_prompt is experimental. Changes are expected, and it is not recommended for production use.",
 	)
 
-	if req.Plan.Raw.IsNull() {
-		return
-	}
-	// Import populates state without running Create, so only warn on true creates.
-	if !req.State.Raw.IsNull() {
-		return
-	}
-	if r.CoderdProviderData == nil {
+	if req.Plan.Raw.IsNull() || r.CoderdProviderData == nil {
 		return
 	}
 
-	var plan, config AgentsOrganizationSystemPromptResourceModel
+	var plan AgentsOrganizationSystemPromptResourceModel
+	var managedOrgID UUID
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
-	if resp.Diagnostics.HasError() {
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("organization_id"), &managedOrgID)...)
+	if resp.Diagnostics.HasError() || plan.OrganizationID.IsUnknown() || plan.SystemPrompt.IsUnknown() {
 		return
 	}
-	// Configured values can still be unknown during planning.
-	if plan.SystemPrompt.IsUnknown() || plan.SystemPrompt.IsNull() || config.OrganizationID.IsUnknown() {
+	if plan.OrganizationID.Equal(managedOrgID) {
 		return
-	}
-	orgID := r.DefaultOrganizationID
-	if !config.OrganizationID.IsNull() {
-		orgID = config.OrganizationID.ValueUUID()
 	}
 
+	orgID := plan.OrganizationID.ValueUUID()
 	live, err := r.Client.OrganizationChatSystemPrompt(ctx, orgID)
 	if err != nil {
-		// This lookup is advisory; CRUD reports endpoint failures.
 		tflog.Debug(ctx, "skipping organization chat system prompt plan-time check", map[string]any{
 			"organization_id": orgID.String(),
 			"error":           err.Error(),
@@ -228,16 +200,14 @@ func (r *AgentsOrganizationSystemPromptResource) ModifyPlan(ctx context.Context,
 		resp.Diagnostics.AddAttributeWarning(
 			pathSystemPrompt,
 			"Overwriting an out-of-band value",
-			fmt.Sprintf("Organization %s already has organization instructions configured, and applying will overwrite them. "+
-				"Terraform has no prior state for this resource, so this change is not shown as a diff.\n\n"+
-				"If you meant to adopt the organization's existing value rather than overwrite it, run "+
-				"`terraform import coderd_agents_organization_system_prompt.<name> %s` first.", orgID, orgID),
+			fmt.Sprintf("Organization %s already has instructions, and applying will overwrite them. "+
+				"The plan does not show this change because the instructions are not in the Terraform state.\n\n"+
+				"To keep them, first run `terraform import coderd_agents_organization_system_prompt.<name> %s`.", orgID, orgID),
 		)
 	}
 }
 
 func (r *AgentsOrganizationSystemPromptResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	// The endpoint accepts an organization name or UUID.
 	org, err := r.Client.OrganizationByName(ctx, req.ID)
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to get organization %q, got error: %s", req.ID, err))
@@ -246,25 +216,18 @@ func (r *AgentsOrganizationSystemPromptResource) ImportState(ctx context.Context
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("organization_id"), org.ID.String())...)
 }
 
-// Coder soft-deletes organizations and keeps serving this endpoint for them,
-// so a 404 indicates an older Coder version or missing permissions rather than
-// a deleted setting.
 func agentsOrganizationSystemPromptDiag(action string, orgID uuid.UUID, err error) diag.Diagnostics {
 	var diags diag.Diagnostics
 
-	if isNotFound(err) {
-		diags.AddError(
-			"Organization System Prompt Endpoint Unavailable",
-			fmt.Sprintf("Unable to %s the system prompt of organization %s: the deployment returned 404 for %s. "+
-				"This endpoint requires Coder version %s or later and a token for a user who can edit the organization's "+
-				"Coder Agents models; upgrade the deployment or use a token with the required permissions. If neither is possible, "+
-				"remove `coderd_agents_organization_system_prompt` from your configuration. Original error: %s",
-				action, orgID, fmt.Sprintf("/api/v2/organizations/%s/chats/config/system-prompt", orgID),
-				agentsOrganizationSystemPromptMinVersion, err),
-		)
+	if isHTTPNotFound(err) {
+		diags.AddError("Organization Not Found, Insufficient Permissions, or Unsupported Coder Version", fmt.Sprintf(
+			"Unable to %s the instructions of organization %s: the deployment returned 404 for /api/v2/organizations/%s/chats/config/system-prompt. "+
+				"This resource requires an existing organization, Coder version %s or later, and a token with access to the organization's Coder Agents settings. "+
+				"Original error: %s",
+			action, orgID, orgID, agentsOrganizationSystemPromptMinVersion, err))
 		return diags
 	}
 
-	diags.AddError("Client Error", fmt.Sprintf("unable to %s the system prompt of organization %s, got error: %s", action, orgID, err))
+	diags.AddError("Client Error", fmt.Sprintf("Unable to %s the instructions of organization %s, got error: %s", action, orgID, err))
 	return diags
 }
