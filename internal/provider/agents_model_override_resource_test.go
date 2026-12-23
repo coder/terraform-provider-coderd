@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -242,10 +243,11 @@ func TestAgentsModelOverrideModifyPlan(t *testing.T) {
 	}}
 
 	for name, tc := range map[string]struct {
-		lookupFails  bool
+		lookupStatus int
 		state        tftypes.Value
 		plan         tftypes.Value
 		wantConflict bool
+		wantNotFound bool
 	}{
 		"create with another model":         {state: null, plan: value(org, "explore", otherModel, "low"), wantConflict: true},
 		"create with another effort":        {state: null, plan: value(org, "explore", liveModel, nil), wantConflict: true},
@@ -255,7 +257,8 @@ func TestAgentsModelOverrideModifyPlan(t *testing.T) {
 		"no override of the context":        {state: null, plan: value(org, "general", otherModel, nil)},
 		"organization and context in state": {state: value(org, "explore", liveModel, "low"), plan: value(org, "explore", otherModel, nil)},
 		"destroy":                           {state: value(org, "explore", otherModel, nil), plan: null},
-		"lookup fails":                      {lookupFails: true, state: null, plan: value(org, "explore", otherModel, nil)},
+		"lookup fails":                      {lookupStatus: http.StatusInternalServerError, state: null, plan: value(org, "explore", otherModel, nil)},
+		"no overrides API":                  {lookupStatus: http.StatusNotFound, state: null, plan: value(org, "explore", otherModel, nil), wantNotFound: true},
 		"unknown organization":              {state: null, plan: value(unknown, "explore", otherModel, nil)},
 		"unknown context":                   {state: null, plan: value(org, unknown, otherModel, nil)},
 		"unknown model":                     {state: null, plan: value(org, "explore", unknown, "low")},
@@ -264,10 +267,7 @@ func TestAgentsModelOverrideModifyPlan(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			status := http.StatusOK
-			if tc.lookupFails {
-				status = http.StatusNotFound
-			}
+			status := cmp.Or(tc.lookupStatus, http.StatusOK)
 			r, s := newAgentsModelOverrideTestResource(t, status, live)
 
 			resp := &fwresource.ModifyPlanResponse{}
@@ -276,6 +276,11 @@ func TestAgentsModelOverrideModifyPlan(t *testing.T) {
 				State: tfsdk.State{Schema: s, Raw: tc.state},
 			}, resp)
 
+			if tc.wantNotFound {
+				require.Len(t, resp.Diagnostics.Errors(), 1)
+				assert.Contains(t, resp.Diagnostics.Errors()[0].Summary(), "Unsupported Coder Version")
+				return
+			}
 			if !tc.wantConflict {
 				assert.Empty(t, resp.Diagnostics.Errors())
 				return

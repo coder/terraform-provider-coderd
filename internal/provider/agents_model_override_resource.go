@@ -226,6 +226,10 @@ func (r *AgentsModelOverrideResource) ModifyPlan(ctx context.Context, req resour
 	}
 
 	live, err := r.live(ctx, plan)
+	if isHTTPNotFound(err) {
+		resp.Diagnostics.Append(agentsModelOverrideDiag("read", plan, err)...)
+		return
+	}
 	if err != nil {
 		// Create repeats the check and reports the error.
 		tflog.Debug(ctx, "skipping model override plan-time conflict check", map[string]any{
