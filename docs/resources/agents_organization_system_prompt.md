@@ -8,7 +8,7 @@ description: |-
   This resource is only compatible with Coder version 2.39.0 https://github.com/coder/coder/releases/tag/v2.39.0 and later.
   Manages the organization instructions https://coder.com/docs/coder-agents/platform-controls/organizations#organization-instructions-add-to-the-system-prompt for Coder Agents. Coder adds them after the deployment system prompt (coderd_agents_system_prompt) in new chats.
   Use one resource per organization. If the organization already has instructions, import them before the first apply, or Terraform overwrites them.
-  Destroying this resource clears the instructions.
+  Destroying this resource clears the instructions. If the organization is deleted outside Terraform, the plan does not show it. Remove this resource from your configuration in that case.
 ---
 
 # coderd_agents_organization_system_prompt (Resource)
@@ -22,7 +22,7 @@ Manages the [organization instructions](https://coder.com/docs/coder-agents/plat
 
 Use one resource per organization. If the organization already has instructions, import them before the first apply, or Terraform overwrites them.
 
-Destroying this resource clears the instructions.
+Destroying this resource clears the instructions. If the organization is deleted outside Terraform, the plan does not show it. Remove this resource from your configuration in that case.
 
 ## Example Usage
 
@@ -52,7 +52,7 @@ Import is supported using the following syntax:
 The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import) can be used, for example:
 
 ```shell
-# The ID must be the organization name.
+# The ID must be the organization name or ID.
 $ terraform import coderd_agents_organization_system_prompt.engineering <organization-name>
 ```
 Alternatively, in Terraform v1.5.0 and later, an [`import` block](https://developer.hashicorp.com/terraform/language/import) can be used:

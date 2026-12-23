@@ -1,4 +1,4 @@
-# The ID must be the organization name.
+# The ID must be the organization name or ID.
 $ terraform import coderd_agents_organization_system_prompt.engineering <organization-name>
 ```
 Alternatively, in Terraform v1.5.0 and later, an [`import` block](https://developer.hashicorp.com/terraform/language/import) can be used:

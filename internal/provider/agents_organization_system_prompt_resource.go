@@ -44,7 +44,7 @@ func (r *AgentsOrganizationSystemPromptResource) Schema(ctx context.Context, req
 			"~> **Warning**\nThis resource is only compatible with Coder version [" + agentsOrganizationSystemPromptMinVersion + "](https://github.com/coder/coder/releases/tag/v" + agentsOrganizationSystemPromptMinVersion + ") and later.\n\n" +
 			"Manages the [organization instructions](https://coder.com/docs/coder-agents/platform-controls/organizations#organization-instructions-add-to-the-system-prompt) for Coder Agents. Coder adds them after the deployment system prompt (`coderd_agents_system_prompt`) in new chats.\n\n" +
 			"Use one resource per organization. If the organization already has instructions, import them before the first apply, or Terraform overwrites them.\n\n" +
-			"Destroying this resource clears the instructions.",
+			"Destroying this resource clears the instructions. If the organization is deleted outside Terraform, the plan does not show it. Remove this resource from your configuration in that case.",
 		Attributes: map[string]schema.Attribute{
 			"organization_id": schema.StringAttribute{
 				MarkdownDescription: "Organization ID that owns the instructions.",
