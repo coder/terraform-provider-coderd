@@ -250,9 +250,10 @@ func (r *NotificationTemplateMethodResource) put(ctx context.Context, data Notif
 	err := r.Client.UpdateNotificationTemplateMethod(ctx, data.ID.ValueUUID(), data.Method.ValueString())
 	switch {
 	case isHTTPNotFound(err):
-		diags.AddError("Notification Template Not Found or Insufficient Permissions", fmt.Sprintf(
+		diags.AddError("Notification Template Not Found, Insufficient Permissions, or Unsupported Coder Build", fmt.Sprintf(
 			"Unable to set the method of notification template %s to %s: Coder returned 404. "+
-				"This requires a token that can update notification templates, such as an Owner token. Original error: %s",
+				"This requires a token that can update notification templates, such as an Owner token, "+
+				"and an official Coder build, because a build without the enterprise code does not have this API. Original error: %s",
 			data.TemplateName, data.Method, err))
 	case err != nil:
 		diags.AddError("Client Error", fmt.Sprintf("Unable to set the method of notification template %s to %s, got error: %s", data.TemplateName, data.Method, err))
