@@ -49,7 +49,7 @@ func (r *ExperimentRuleResource) Schema(ctx context.Context, req resource.Schema
 			"~> **Warning**\nThis resource is only compatible with Coder version [" + experimentRuleMinVersion + "](https://github.com/coder/coder/releases/tag/v" + experimentRuleMinVersion + ") and later.\n\n" +
 			"Manages the [runtime rule](https://coder.com/docs/reference/feature-stages#target-experiments-at-runtime) of a Coder experiment, which turns the experiment on or off without a restart, for every user or for some. Requires the Owner role.\n\n" +
 			"If Coder already has a different rule for the experiment, the plan fails. Import that rule to manage it with Terraform.\n\n" +
-			"~> **Warning**\nDestroying this resource restores the startup default of the experiment, which can turn it on for every user. To keep it off, set `mode` to `off` instead.",
+			"~> **Warning**\nDestroying this resource restores the startup default of the experiment, which can turn it on for every user. To keep it off, set `mode` to `off` instead. Renaming this resource without a `moved` block can also restore the default.",
 		Attributes: map[string]schema.Attribute{
 			"experiment": schema.StringAttribute{
 				MarkdownDescription: "Name of the experiment, for example `chat-automations`. Only some experiments accept rules, and which ones depends on the Coder version.",
