@@ -97,7 +97,8 @@ func (r *UserResource) Schema(ctx context.Context, req resource.SchemaRequest, r
 			},
 			"email": schema.StringAttribute{
 				MarkdownDescription: "Email address of the user. Required unless `is_service_account` is `true`, in which case it must be omitted (service accounts have no email). " +
-					"Changing it requires Coder v" + userEmailUpdateMinVersion + " or later and a token of a user with the `owner` role, and revokes the user's API keys. Coder does not change the email of the user that owns the token, and a change in letter case only is not sent to Coder. " +
+					"Changing it replaces the user, unless `update_email_in_place` is `true` in the provider's `features` block. An update in place requires a token of a user with the `owner` role, revokes the user's API keys, and is not possible for the user that owns the token. " +
+					"A change in letter case only does not replace the user and is not sent to Coder. " +
 					"For `github` and `oidc` users, Coder sets the email from the identity provider at each login, so update it here when it changes there.",
 				Optional: true,
 				Computed: true,
@@ -222,7 +223,7 @@ func (r *UserResource) ValidateConfig(ctx context.Context, req resource.Validate
 // ModifyPlan sets the default login type of a new user, and fails the plan if
 // the user cannot be created with its login type. Terraform plans a replacement
 // as a create too, so this also runs before an existing account is deleted.
-// For an existing user, it only checks a change of the email.
+// For an existing user, it only handles a change of the email.
 func (r *UserResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() {
 		return
@@ -230,12 +231,18 @@ func (r *UserResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 	if !req.State.Raw.IsNull() {
 		var stateEmail, email types.String
 		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("email"), &stateEmail)...)
-		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("email"), &email)...)
-		if resp.Diagnostics.HasError() || email.IsUnknown() || strings.EqualFold(email.ValueString(), stateEmail.ValueString()) {
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("email"), &email)...)
+		if resp.Diagnostics.HasError() || email.IsNull() || (!email.IsUnknown() && strings.EqualFold(email.ValueString(), stateEmail.ValueString())) {
 			return
 		}
-		resp.Diagnostics.AddAttributeWarning(path.Root("email"), "Email Change Revokes API Keys",
-			"Applying this change revokes all API keys of the user. This signs the user out and breaks automation that uses their tokens.")
+		// A RequiresReplaceIf on the attribute cannot see the setting, because the
+		// framework takes the schema from an instance that was never configured.
+		if !r.data.UpdateUserEmailInPlace {
+			resp.RequiresReplace.Append(path.Root("email"))
+		} else if !email.IsUnknown() {
+			resp.Diagnostics.AddAttributeWarning(path.Root("email"), "Email Change Revokes API Keys",
+				"Applying this change revokes all API keys of the user. This signs the user out and breaks automation that uses their tokens.")
+		}
 		return
 	}
 

@@ -31,6 +31,20 @@ variable "login_type" {
   default = "password"
 }
 
+variable "update_email_in_place" {
+  type    = bool
+  default = false
+}
+
+# verify.sh sets $CODER_URL and $CODER_SESSION_TOKEN.
+provider "coderd" {
+  features {
+    user {
+      update_email_in_place = var.update_email_in_place
+    }
+  }
+}
+
 resource "coderd_user" "jenkins" {
   username   = "jenkins"
   name       = var.name
