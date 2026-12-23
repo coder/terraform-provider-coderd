@@ -29,7 +29,7 @@ Each file has an H1, one paragraph on the behavior, then exactly four H2s: `Sub-
 
 - [Users](./users.md): create, update, drift, import, replacement, validation, deletion. No license needed.
 - [Templates](./templates.md): versions, promotion, import, deletion; ACL and data source with a license.
-- [Agents](./agents.md): AI provider, models, default model, deployment and organization system prompts, MCP server, skill. Only the step with two organizations needs a license, a Premium one.
+- [Agents](./agents.md): AI provider, models, default model, deployment and organization system prompts, MCP server, skill, skill settings. Only the step with two organizations needs a license, a Premium one.
 - [Groups and organizations](./groups-and-organizations.md): groups need a license, organizations a Premium one; without it, only the refusal.
 - [Provider configuration](./provider-configuration.md): URL, token, headers and their errors. No license needed.
 

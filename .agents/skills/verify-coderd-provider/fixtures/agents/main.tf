@@ -26,6 +26,11 @@ variable "organization_prompt" {
   default = "Use the platform templates."
 }
 
+variable "members_can_disable_skills" {
+  type    = bool
+  default = true
+}
+
 # Needs a Premium license.
 variable "second_organization" {
   type    = bool
@@ -96,6 +101,11 @@ resource "coderd_agents_mcp_server" "search" {
   slug            = "internal-search"
   url             = "https://mcp.example.com/v1"
   enabled         = true
+}
+
+resource "coderd_agents_skill_settings" "default" {
+  organization_id            = data.coderd_organization.default.id
+  members_can_disable_skills = var.members_can_disable_skills
 }
 
 resource "coderd_agents_skill" "deploy_checklist" {
