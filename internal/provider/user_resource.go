@@ -36,6 +36,10 @@ var _ resource.ResourceWithModifyPlan = &UserResource{}
 // login_type "none" only for service accounts.
 const loginTypeNoneRestrictedVersion = "2.36.0"
 
+// userEmailUpdateMinVersion is the first Coder version that can change the
+// email of a user.
+const userEmailUpdateMinVersion = "2.38.0"
+
 func NewUserResource() resource.Resource {
 	return &UserResource{}
 }
@@ -92,12 +96,13 @@ func (r *UserResource) Schema(ctx context.Context, req resource.SchemaRequest, r
 				},
 			},
 			"email": schema.StringAttribute{
-				MarkdownDescription: "Email address of the user. Required unless `is_service_account` is `true`, in which case it must be omitted (service accounts have no email).",
-				Optional:            true,
-				Computed:            true,
+				MarkdownDescription: "Email address of the user. Required unless `is_service_account` is `true`, in which case it must be omitted (service accounts have no email). " +
+					"Changing it requires Coder v" + userEmailUpdateMinVersion + " or later and a token of a user with the `owner` role, and revokes the user's API keys. " +
+					"For `github` and `oidc` users, Coder sets the email from the identity provider at each login.",
+				Optional: true,
+				Computed: true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.UseStateForUnknown(),
-					stringplanmodifier.RequiresReplaceIfConfigured(),
 				},
 			},
 			"roles": schema.SetAttribute{
@@ -146,7 +151,10 @@ func (r *UserResource) Schema(ctx context.Context, req resource.SchemaRequest, r
 				Optional:            true,
 				Default:             booldefault.StaticBool(false),
 				PlanModifiers: []planmodifier.Bool{
-					boolplanmodifier.RequiresReplaceIfConfigured(),
+					// Removing the attribute from a service account changes it too.
+					boolplanmodifier.RequiresReplaceIf(func(_ context.Context, req planmodifier.BoolRequest, resp *boolplanmodifier.RequiresReplaceIfFuncResponse) {
+						resp.RequiresReplace = !req.ConfigValue.IsNull() || req.StateValue.ValueBool()
+					}, "Changing this attribute forces replacement.", "Changing this attribute forces replacement."),
 				},
 			},
 		},
@@ -214,8 +222,25 @@ func (r *UserResource) ValidateConfig(ctx context.Context, req resource.Validate
 // ModifyPlan sets the default login type of a new user, and fails the plan if
 // the user cannot be created with its login type. Terraform plans a replacement
 // as a create too, so this also runs before an existing account is deleted.
+// For an existing user, it only checks a change of the email.
 func (r *UserResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.Plan.Raw.IsNull() || !req.State.Raw.IsNull() {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	if !req.State.Raw.IsNull() {
+		var stateEmail, email types.String
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("email"), &stateEmail)...)
+		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("email"), &email)...)
+		if resp.Diagnostics.HasError() || email.IsUnknown() || email.Equal(stateEmail) {
+			return
+		}
+		if strings.EqualFold(email.ValueString(), stateEmail.ValueString()) {
+			resp.Diagnostics.AddAttributeError(path.Root("email"), "Invalid Email Change",
+				fmt.Sprintf("The new email differs only in letter case, which Coder refuses. Set `email` to %q, the email that the user has in Coder.", stateEmail.ValueString()))
+			return
+		}
+		resp.Diagnostics.AddAttributeWarning(path.Root("email"), "Email Change Revokes API Keys",
+			"Applying this change revokes all API keys of the user. This signs the user out and breaks automation that uses their tokens.")
 		return
 	}
 
@@ -447,6 +472,25 @@ func (r *UserResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	if len(user.OrganizationIDs) < 1 {
 		resp.Diagnostics.AddError("Client Error", "User is not associated with any organizations")
 		return
+	}
+
+	if data.Email.ValueString() != user.Email {
+		tflog.Info(ctx, "updating user email")
+		err = client.UpdateUserEmail(ctx, codersdk.UpdateUserEmailRequest{
+			OldEmail: user.Email,
+			NewEmail: data.Email.ValueString(),
+		})
+		if isHTTPNotFound(err) {
+			resp.Diagnostics.AddError("Insufficient Permissions or Unsupported Coder Version", fmt.Sprintf(
+				"Unable to update user email. Changing it requires Coder v%s or later and a token of a user with the `owner` role. Original error: %s",
+				userEmailUpdateMinVersion, err))
+			return
+		}
+		if err != nil {
+			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update user email, got error: %s", err))
+			return
+		}
+		tflog.Info(ctx, "successfully updated user email")
 	}
 
 	name := data.Username

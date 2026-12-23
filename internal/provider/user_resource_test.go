@@ -461,13 +461,16 @@ func TestAccUserResourceServiceAccount(t *testing.T) {
 
 	// Flipping `is_service_account` explicitly from true to false is the
 	// supported way to "convert" an SA into a regular user; it is immutable
-	// server-side, so RequiresReplaceIfConfigured triggers a replacement when
-	// the value is set in config.
+	// server-side, so the change triggers a replacement.
 	cfgRegular := cfgRenamed
 	cfgRegular.IsServiceAccount = new(false)
 	cfgRegular.Email = new("service-account@coder.com")
 	cfgRegular.LoginType = new("password")
 	cfgRegular.Password = new("SomeSecurePassword!")
+
+	cfgRemoved := cfgRenamed
+	cfgRemoved.IsServiceAccount = nil
+	cfgRemoved.Email = cfgRegular.Email
 
 	resource.Test(t, resource.TestCase{
 		IsUnitTest:               true,
@@ -523,6 +526,13 @@ func TestAccUserResourceServiceAccount(t *testing.T) {
 					resource.TestCheckResourceAttr("coderd_user.test", "is_service_account", "true"),
 					resource.TestCheckResourceAttr("coderd_user.test", "email", ""),
 				),
+			},
+			// Removing is_service_account must plan a replacement too, which
+			// fails here because a regular user cannot keep login_type "none".
+			{
+				Config:      cfgRemoved.String(t),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Login Type Requires a Service Account`),
 			},
 			// Explicitly flipping is_service_account from true to false is the
 			// supported conversion path and must force replacement.
