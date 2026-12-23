@@ -266,6 +266,7 @@ func (p *CoderdProvider) Resources(ctx context.Context) []func() resource.Resour
 		NewTemplateResource,
 		NewWorkspaceProxyResource,
 		NewLicenseResource,
+		NewAppearanceResource,
 		NewOrganizationResource,
 		NewProvisionerKeyResource,
 		NewOrganizationSyncSettingsResource,
