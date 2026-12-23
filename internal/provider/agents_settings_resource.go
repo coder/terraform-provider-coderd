@@ -244,8 +244,8 @@ func (r *AgentsSettingsResource) Schema(ctx context.Context, req resource.Schema
 			"debug_retention_days": days("Days that Coder keeps [chat debug data](https://coder.com/docs/coder-agents/platform-controls/chat-debug-retention), at most `3650`. " +
 				"`0` keeps it forever. Coder's default is `30`."),
 			"workspace_ttl_ms": schema.Int64Attribute{
-				MarkdownDescription: "Autostop time in milliseconds for workspaces that Coder Agents creates, if their template does not set one. " +
-					"`0` (Coder's default) turns it off. Other values must be from `60000` (1 minute) to `2592000000` (30 days).",
+				MarkdownDescription: "Autostop time in milliseconds for workspaces that Coder Agents creates. " +
+					"With `0` (Coder's default), they use the autostop time of their template. Other values must be from `60000` (1 minute) to `2592000000` (30 days).",
 				Optional:      true,
 				Computed:      true,
 				PlanModifiers: []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},

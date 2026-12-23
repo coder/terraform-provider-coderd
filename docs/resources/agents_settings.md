@@ -59,7 +59,7 @@ resource "coderd_agents_settings" "this" {
 - `debug_retention_days` (Number) Days that Coder keeps [chat debug data](https://coder.com/docs/coder-agents/platform-controls/chat-debug-retention), at most `3650`. `0` keeps it forever. Coder's default is `30`.
 - `plan_mode_instructions` (String) Text that Coder adds to chats in plan mode, in addition to its built-in planning instructions. Empty by default. Coder trims the text, so the first plan after an import can show an update that changes nothing.
 - `retention_days` (Number) Days after which Coder [permanently deletes an archived chat](https://coder.com/docs/coder-agents/platform-controls/chat-retention), at most `3650`. `0` keeps archived chats. Coder's default is `30`.
-- `workspace_ttl_ms` (Number) Autostop time in milliseconds for workspaces that Coder Agents creates, if their template does not set one. `0` (Coder's default) turns it off. Other values must be from `60000` (1 minute) to `2592000000` (30 days).
+- `workspace_ttl_ms` (Number) Autostop time in milliseconds for workspaces that Coder Agents creates. With `0` (Coder's default), they use the autostop time of their template. Other values must be from `60000` (1 minute) to `2592000000` (30 days).
 
 <a id="nestedatt--advisor"></a>
 ### Nested Schema for `advisor`
