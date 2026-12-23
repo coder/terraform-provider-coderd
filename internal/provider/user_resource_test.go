@@ -13,12 +13,16 @@ import (
 	"github.com/coder/coder/v2/codersdk"
 	"github.com/coder/terraform-provider-coderd/integration"
 	"github.com/google/uuid"
+	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -49,6 +53,9 @@ func TestAccUserResource(t *testing.T) {
 
 	cfgEmailChanged := cfg3
 	cfgEmailChanged.Email = new("example-new@coder.com")
+
+	cfgEmailCase := cfgEmailChanged
+	cfgEmailCase.Email = new("Example-New@coder.com")
 
 	cfg4 := cfgEmailChanged
 	cfg4.LoginType = new("github")
@@ -112,20 +119,35 @@ func TestAccUserResource(t *testing.T) {
 					resource.TestCheckResourceAttr("coderd_user.test", "name", "Example New"),
 				),
 			},
-			// Email is immutable server-side, so changing it must replace the user
-			// instead of writing the planned value into state and drifting on refresh.
+			// A replacement would delete the account
 			{
 				Config: cfgEmailChanged.String(t),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction("coderd_user.test", plancheck.ResourceActionReplace),
+						plancheck.ExpectResourceAction("coderd_user.test", plancheck.ResourceActionUpdate),
 					},
 				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr("coderd_user.test", "username", "exampleNew"),
-					resource.TestCheckResourceAttr("coderd_user.test", "name", "Example New"),
-					resource.TestCheckResourceAttr("coderd_user.test", "email", "example-new@coder.com"),
-				),
+				Check: func(*terraform.State) error {
+					user, err := client.User(ctx, "exampleNew")
+					if err != nil {
+						return err
+					}
+					assert.Equal(t, "example-new@coder.com", user.Email)
+					return nil
+				},
+			},
+			// Coder refuses a change in letter case only, so the plan must too
+			{
+				PreConfig: func() {
+					err := client.UpdateUserEmail(ctx, codersdk.UpdateUserEmailRequest{
+						OldEmail: *cfgEmailChanged.Email,
+						NewEmail: *cfgEmailCase.Email,
+					})
+					require.ErrorContains(t, err, "must differ beyond letter casing")
+				},
+				Config:      cfgEmailCase.String(t),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`differs only in letter case`),
 			},
 			// Replace triggered
 			{
@@ -184,6 +206,59 @@ func TestAccUserResource(t *testing.T) {
 					ConfigStateChecks: []statecheck.StateCheck{
 						statecheck.ExpectKnownValue("coderd_user.test", tfjsonpath.New("roles"), knownvalue.SetSizeExact(0)),
 					},
+				},
+			},
+		})
+	})
+
+	t.Run("EmailChangeNeedsOwner", func(t *testing.T) {
+		const password = "SomeSecurePassword!"
+		organizationIDs := []uuid.UUID{accDefaultOrganizationID(ctx, t, client)}
+		admin, err := client.CreateUserWithOrgs(ctx, codersdk.CreateUserRequestWithOrgs{
+			Email:           "user-admin@coder.com",
+			Username:        "user-admin",
+			Password:        password,
+			UserLoginType:   codersdk.LoginTypePassword,
+			OrganizationIDs: organizationIDs,
+		})
+		require.NoError(t, err)
+		_, err = client.UpdateUserRoles(ctx, admin.Username, codersdk.UpdateRoles{Roles: []string{"user-admin"}})
+		require.NoError(t, err)
+		login, err := codersdk.New(client.URL).LoginWithPassword(ctx, codersdk.LoginWithPasswordRequest{
+			Email:    admin.Email,
+			Password: password,
+		})
+		require.NoError(t, err)
+
+		cfg := testAccUserResourceConfig{
+			URL:       client.URL.String(),
+			Token:     login.SessionToken,
+			Username:  new("managed"),
+			Name:      new("Managed User"),
+			Email:     new("managed@coder.com"),
+			LoginType: new("password"),
+			Password:  new(password),
+		}
+		cfgEmailChanged := cfg
+		cfgEmailChanged.Name = new("Renamed User")
+		cfgEmailChanged.Email = new("managed-new@coder.com")
+
+		resource.Test(t, resource.TestCase{
+			IsUnitTest:               true,
+			PreCheck:                 func() { testAccPreCheck(t) },
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{
+					Config: cfg.String(t),
+				},
+				{
+					Config:      cfgEmailChanged.String(t),
+					ExpectError: regexp.MustCompile(`Insufficient Permissions or Unsupported Coder Version`),
+				},
+				// The failed update changed nothing
+				{
+					Config:   cfg.String(t),
+					PlanOnly: true,
 				},
 			},
 		})
@@ -320,7 +395,6 @@ func TestAccUserResourceUncreatable(t *testing.T) {
 		explicit.LoginType = new("none")
 		replaced := renamed
 		replaced.LoginType = new("password")
-		replaced.Email = new("example-new@coder.com")
 
 		resource.Test(t, resource.TestCase{
 			IsUnitTest:               true,
@@ -350,6 +424,7 @@ func TestAccUserResourceUncreatable(t *testing.T) {
 					ExpectError: regexp.MustCompile(`Login Type Requires a Service Account`),
 				},
 				{
+					Taint:       []string{"coderd_user.test"},
 					Config:      replaced.String(t),
 					PlanOnly:    true,
 					ExpectError: regexp.MustCompile(`Password is required`),
@@ -537,6 +612,51 @@ func TestAccUserResourceValidateConfig(t *testing.T) {
 			},
 		},
 	})
+}
+
+func TestUserResourceEmailChangeWarning(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	r := &UserResource{}
+	schemaResp := &fwresource.SchemaResponse{}
+	r.Schema(ctx, fwresource.SchemaRequest{}, schemaResp)
+	s := schemaResp.Schema
+	objType, ok := s.Type().TerraformType(ctx).(tftypes.Object)
+	require.True(t, ok)
+	userWithEmail := func(email any) tftypes.Value {
+		values := map[string]tftypes.Value{}
+		for name, attrType := range objType.AttributeTypes {
+			values[name] = tftypes.NewValue(attrType, nil)
+		}
+		values["email"] = tftypes.NewValue(tftypes.String, email)
+		return tftypes.NewValue(objType, values)
+	}
+
+	for _, tc := range []struct {
+		name         string
+		email        any
+		wantWarnings int
+	}{
+		{name: "Changed", email: "new@coder.com", wantWarnings: 1},
+		{name: "Unchanged", email: "old@coder.com"},
+		{name: "Unknown", email: tftypes.UnknownValue},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := userWithEmail(tc.email)
+			resp := &fwresource.ModifyPlanResponse{Plan: tfsdk.Plan{Schema: s, Raw: plan}}
+			r.ModifyPlan(ctx, fwresource.ModifyPlanRequest{
+				Config: tfsdk.Config{Schema: s, Raw: plan},
+				Plan:   tfsdk.Plan{Schema: s, Raw: plan},
+				State:  tfsdk.State{Schema: s, Raw: userWithEmail("old@coder.com")},
+			}, resp)
+
+			assert.Empty(t, resp.Diagnostics.Errors())
+			assert.Len(t, resp.Diagnostics.Warnings(), tc.wantWarnings)
+		})
+	}
 }
 
 type testAccUserResourceConfig struct {
