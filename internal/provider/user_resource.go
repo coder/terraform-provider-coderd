@@ -97,8 +97,8 @@ func (r *UserResource) Schema(ctx context.Context, req resource.SchemaRequest, r
 			},
 			"email": schema.StringAttribute{
 				MarkdownDescription: "Email address of the user. Required unless `is_service_account` is `true`, in which case it must be omitted (service accounts have no email). " +
-					"Changing it requires Coder v" + userEmailUpdateMinVersion + " or later and a token of a user with the `owner` role, and revokes the user's API keys. Coder does not change the email of the user that owns the token. " +
-					"For `github` and `oidc` users, Coder sets the email from the identity provider at each login.",
+					"Changing it requires Coder v" + userEmailUpdateMinVersion + " or later and a token of a user with the `owner` role, and revokes the user's API keys. Coder does not change the email of the user that owns the token, and a change in letter case only is not sent to Coder. " +
+					"For `github` and `oidc` users, Coder sets the email from the identity provider at each login, so update it here when it changes there.",
 				Optional: true,
 				Computed: true,
 				PlanModifiers: []planmodifier.String{
@@ -231,12 +231,7 @@ func (r *UserResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 		var stateEmail, email types.String
 		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("email"), &stateEmail)...)
 		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("email"), &email)...)
-		if resp.Diagnostics.HasError() || email.IsUnknown() || email.Equal(stateEmail) {
-			return
-		}
-		if strings.EqualFold(email.ValueString(), stateEmail.ValueString()) {
-			resp.Diagnostics.AddAttributeError(path.Root("email"), "Invalid Email Change",
-				fmt.Sprintf("The new email differs only in letter case, which Coder refuses. Set `email` to %q, the email that the user has in Coder.", stateEmail.ValueString()))
+		if resp.Diagnostics.HasError() || email.IsUnknown() || strings.EqualFold(email.ValueString(), stateEmail.ValueString()) {
 			return
 		}
 		resp.Diagnostics.AddAttributeWarning(path.Root("email"), "Email Change Revokes API Keys",
@@ -409,7 +404,11 @@ func (r *UserResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to get current user by ID, got error: %s", err))
 		return
 	}
-	data.Email = types.StringValue(user.Email)
+	// Coder ignores the letter case of an email and refuses to change it, so a
+	// difference in letter case only is not drift.
+	if data.Email.IsNull() || !strings.EqualFold(data.Email.ValueString(), user.Email) {
+		data.Email = types.StringValue(user.Email)
+	}
 	data.Name = types.StringValue(user.Name)
 	data.Username = types.StringValue(user.Username)
 	data.Roles = userRolesValue(user)
@@ -476,11 +475,12 @@ func (r *UserResource) Update(ctx context.Context, req resource.UpdateRequest, r
 
 	// An email that changed in Coder after the plan stays as it is, because the
 	// plan did not show that the API keys would be revoked.
-	if !data.Email.Equal(state.Email) && data.Email.ValueString() != user.Email {
+	email := data.Email.ValueString()
+	if !strings.EqualFold(email, state.Email.ValueString()) && !strings.EqualFold(email, user.Email) {
 		tflog.Info(ctx, "updating user email")
 		err = client.UpdateUserEmail(ctx, codersdk.UpdateUserEmailRequest{
 			OldEmail: user.Email,
-			NewEmail: data.Email.ValueString(),
+			NewEmail: email,
 		})
 		if isHTTPNotFound(err) {
 			resp.Diagnostics.AddError("Insufficient Permissions or Unsupported Coder Version", fmt.Sprintf(

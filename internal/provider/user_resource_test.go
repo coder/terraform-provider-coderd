@@ -58,7 +58,7 @@ func TestAccUserResource(t *testing.T) {
 	cfgEmailCase := cfgEmailChanged
 	cfgEmailCase.Email = new("Example-New@coder.com")
 
-	cfgStalePlan := cfgEmailChanged
+	cfgStalePlan := cfgEmailCase
 	cfgStalePlan.Name = new("Example Newer")
 
 	cfg4 := cfgEmailChanged
@@ -140,18 +140,17 @@ func TestAccUserResource(t *testing.T) {
 					return nil
 				},
 			},
-			// Coder refuses a change in letter case only, so the plan must too
+			// Coder refuses a change in letter case only, so it must not be sent
 			{
-				PreConfig: func() {
-					err := client.UpdateUserEmail(ctx, codersdk.UpdateUserEmailRequest{
-						OldEmail: *cfgEmailChanged.Email,
-						NewEmail: *cfgEmailCase.Email,
-					})
-					require.ErrorContains(t, err, "must differ beyond letter casing")
+				Config: cfgEmailCase.String(t),
+				Check: func(*terraform.State) error {
+					user, err := client.User(ctx, "exampleNew")
+					if err != nil {
+						return err
+					}
+					assert.Equal(t, "example-new@coder.com", user.Email)
+					return nil
 				},
-				Config:      cfgEmailCase.String(t),
-				PlanOnly:    true,
-				ExpectError: regexp.MustCompile(`differs only in letter case`),
 			},
 			// An apply must not revert an email that changed after the plan
 			{
@@ -322,6 +321,8 @@ func TestAccUserResource(t *testing.T) {
 		}
 		cfgRenamed := cfg
 		cfgRenamed.Name = new("Applier")
+		cfgOwnEmail := cfgRenamed
+		cfgOwnEmail.Email = new("applier-new@coder.com")
 		cfgFirstUser := cfgRenamed
 		cfgFirstUser.Token = client.SessionToken()
 
@@ -342,6 +343,10 @@ func TestAccUserResource(t *testing.T) {
 					Check: resource.ComposeAggregateTestCheckFunc(
 						resource.TestCheckResourceAttr("coderd_user.test", "name", "Applier"),
 					),
+				},
+				{
+					Config:      cfgOwnEmail.String(t),
+					ExpectError: regexp.MustCompile(`You cannot update your own email address`),
 				},
 				// An account cannot delete itself, so the first user destroys it.
 				{
@@ -678,6 +683,7 @@ func TestUserResourceEmailChangeWarning(t *testing.T) {
 	}{
 		{name: "Changed", email: "new@coder.com", wantWarnings: 1},
 		{name: "Unchanged", email: "old@coder.com"},
+		{name: "LetterCase", email: "Old@coder.com"},
 		{name: "Unknown", email: tftypes.UnknownValue},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
