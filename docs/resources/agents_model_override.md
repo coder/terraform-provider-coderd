@@ -74,7 +74,7 @@ resource "coderd_agents_model_override" "title_generation" {
 
 ### Required
 
-- `context` (String) What the override applies to: `general` (write-capable subagents), `explore` (read-only subagents), `title_generation` (chat titles, status labels and summaries), `compaction`, `advisor` or `computer_use`. `computer_use` requires a Coder deployment running v2.40.0 or later with the `chat-virtual-desktop` experiment. To set the model for new chats, use `coderd_agents_default_model`.
+- `context` (String) What the override applies to: `general` (write-capable subagents), `explore` (read-only subagents), `title_generation` (chat titles, status labels and summaries), `compaction`, `advisor` or `computer_use`. `computer_use` requires a Coder deployment running v2.40.0 or later with the `chat-virtual-desktop` experiment. Before v2.40.0, `advisor` requires the `chat-advisor` experiment. To set the model for new chats, use `coderd_agents_default_model`.
 - `model_id` (String) ID of an enabled `coderd_agents_model` in the same organization.
 - `organization_id` (String) Organization ID that the override applies to.
 

@@ -27,6 +27,11 @@ var _ resource.ResourceWithModifyPlan = &AgentsModelOverrideResource{}
 const (
 	agentsModelOverrideMinVersion            = "2.37.0"
 	agentsModelOverrideComputerUseMinVersion = "2.40.0"
+
+	// Before this version, the advisor context needs an experiment that the SDK
+	// no longer lists.
+	agentsModelOverrideAdvisorVersion    = "2.40.0"
+	agentsModelOverrideAdvisorExperiment = "chat-advisor"
 )
 
 type AgentsModelOverrideResource struct {
@@ -75,6 +80,7 @@ func (r *AgentsModelOverrideResource) Schema(ctx context.Context, req resource.S
 			"context": schema.StringAttribute{
 				MarkdownDescription: "What the override applies to: `general` (write-capable subagents), `explore` (read-only subagents), `title_generation` (chat titles, status labels and summaries), `compaction`, `advisor` or `computer_use`. " +
 					"`computer_use` requires a Coder deployment running v" + agentsModelOverrideComputerUseMinVersion + " or later with the `" + string(codersdk.ExperimentChatVirtualDesktop) + "` experiment. " +
+					"Before v" + agentsModelOverrideAdvisorVersion + ", `advisor` requires the `" + agentsModelOverrideAdvisorExperiment + "` experiment. " +
 					"To set the model for new chats, use `coderd_agents_default_model`.",
 				Required: true,
 				Validators: []validator.String{
@@ -311,16 +317,20 @@ func agentsModelOverrideDiag(action string, data AgentsModelOverrideResourceMode
 	orgID, overrideContext := data.OrganizationID.ValueUUID(), data.Context.ValueString()
 
 	if isHTTPNotFound(err) {
-		var computerUse string
-		if overrideContext == string(codersdk.ChatModelOverrideContextComputerUse) {
-			computerUse = fmt.Sprintf("The `%s` context requires Coder version %s or later and the `%s` experiment. ",
+		var contextRequirement string
+		switch codersdk.ChatModelOverrideContext(overrideContext) {
+		case codersdk.ChatModelOverrideContextComputerUse:
+			contextRequirement = fmt.Sprintf("The `%s` context requires Coder version %s or later and the `%s` experiment. ",
 				overrideContext, agentsModelOverrideComputerUseMinVersion, codersdk.ExperimentChatVirtualDesktop)
+		case codersdk.ChatModelOverrideContextAdvisor:
+			contextRequirement = fmt.Sprintf("Before Coder version %s, the `%s` context requires the `%s` experiment. ",
+				agentsModelOverrideAdvisorVersion, overrideContext, agentsModelOverrideAdvisorExperiment)
 		}
 		diags.AddError("Organization Not Found, Insufficient Permissions, or Unsupported Coder Version", fmt.Sprintf(
 			"Unable to %s the `%s` model override of organization %s: the deployment returned 404 for /api/v2/organizations/%s/chats/model-overrides. "+
 				"This resource requires an existing organization, Coder version %s or later, and a token that can manage the organization's model settings. "+
 				"%sOriginal error: %s",
-			action, overrideContext, orgID, orgID, agentsModelOverrideMinVersion, computerUse, err))
+			action, overrideContext, orgID, orgID, agentsModelOverrideMinVersion, contextRequirement, err))
 		return diags
 	}
 

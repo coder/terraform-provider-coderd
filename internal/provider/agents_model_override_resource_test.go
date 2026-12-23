@@ -179,6 +179,12 @@ resource "terraform_data" "model" {
 				Config:      opusHigh + override("computer_use", "computer_use", strconv.Quote(opus), ""),
 				ExpectError: regexp.MustCompile(string(codersdk.ExperimentChatVirtualDesktop)),
 			},
+			{
+				// The same for advisor on an older Coder.
+				SkipFunc:    func() (bool, error) { return !olderThan(agentsModelOverrideAdvisorVersion), nil },
+				Config:      opusHigh + override("advisor", "advisor", strconv.Quote(opus), ""),
+				ExpectError: regexp.MustCompile(agentsModelOverrideAdvisorExperiment),
+			},
 		},
 	})
 }
