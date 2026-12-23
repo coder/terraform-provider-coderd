@@ -284,6 +284,7 @@ func (p *CoderdProvider) Resources(ctx context.Context) []func() resource.Resour
 		NewAgentsOrganizationSystemPromptResource,
 		NewOAuth2ProviderSettingsResource,
 		NewExperimentRuleResource,
+		NewNotificationTemplateMethodResource,
 	}
 }
 
