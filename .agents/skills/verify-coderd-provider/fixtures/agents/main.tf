@@ -31,6 +31,11 @@ variable "members_can_disable_skills" {
   default = true
 }
 
+variable "explore_effort" {
+  type    = string
+  default = "low"
+}
+
 # Needs a Premium license.
 variable "second_organization" {
   type    = bool
@@ -66,12 +71,23 @@ resource "coderd_agents_model" "sonnet" {
 
   model_config = jsonencode({
     max_output_tokens = 8192
+    reasoning_effort = {
+      default = "medium"
+      max     = "high"
+    }
   })
 }
 
 resource "coderd_agents_default_model" "default" {
   organization_id = data.coderd_organization.default.id
   model_id        = var.default == "sonnet" ? coderd_agents_model.sonnet.id : coderd_agents_model.opus.id
+}
+
+resource "coderd_agents_model_override" "explore" {
+  organization_id  = data.coderd_organization.default.id
+  context          = "explore"
+  model_id         = coderd_agents_model.sonnet.id
+  reasoning_effort = var.explore_effort
 }
 
 resource "coderd_agents_system_prompt" "this" {
