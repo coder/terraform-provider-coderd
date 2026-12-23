@@ -473,28 +473,6 @@ func (r *UserResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		return
 	}
 
-	// An email that changed in Coder after the plan stays as it is, because the
-	// plan did not show that the API keys would be revoked.
-	email := data.Email.ValueString()
-	if !strings.EqualFold(email, state.Email.ValueString()) && !strings.EqualFold(email, user.Email) {
-		tflog.Info(ctx, "updating user email")
-		err = client.UpdateUserEmail(ctx, codersdk.UpdateUserEmailRequest{
-			OldEmail: user.Email,
-			NewEmail: email,
-		})
-		if isHTTPNotFound(err) {
-			resp.Diagnostics.AddError("Insufficient Permissions or Unsupported Coder Version", fmt.Sprintf(
-				"Unable to update user email. Changing it requires Coder v%s or later and a token of a user with the `owner` role. Original error: %s",
-				userEmailUpdateMinVersion, err))
-			return
-		}
-		if err != nil {
-			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update user email, got error: %s", err))
-			return
-		}
-		tflog.Info(ctx, "successfully updated user email")
-	}
-
 	name := data.Username
 	if data.Name.ValueString() != "" {
 		name = data.Name
@@ -557,6 +535,29 @@ func (r *UserResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	if statusErr != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update user status, got error: %s", err))
 		return
+	}
+
+	// An email that changed in Coder after the plan stays as it is, because the
+	// plan did not show that the API keys would be revoked. The email goes last,
+	// so that a refused email does not keep the user from being suspended.
+	email := data.Email.ValueString()
+	if !strings.EqualFold(email, state.Email.ValueString()) && !strings.EqualFold(email, user.Email) {
+		tflog.Info(ctx, "updating user email")
+		err = client.UpdateUserEmail(ctx, codersdk.UpdateUserEmailRequest{
+			OldEmail: user.Email,
+			NewEmail: email,
+		})
+		if isHTTPNotFound(err) {
+			resp.Diagnostics.AddError("Insufficient Permissions or Unsupported Coder Version", fmt.Sprintf(
+				"Unable to update user email. Changing it requires Coder v%s or later and a token of a user with the `owner` role. Original error: %s",
+				userEmailUpdateMinVersion, err))
+			return
+		}
+		if err != nil {
+			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update user email, got error: %s", err))
+			return
+		}
+		tflog.Info(ctx, "successfully updated user email")
 	}
 
 	// Save updated data into Terraform state

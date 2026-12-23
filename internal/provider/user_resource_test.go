@@ -269,6 +269,9 @@ func TestAccUserResource(t *testing.T) {
 		cfgEmailChanged := cfg
 		cfgEmailChanged.Name = new("Renamed User")
 		cfgEmailChanged.Email = new("managed-new@coder.com")
+		cfgEmailChanged.Suspended = new(true)
+		cfgEmailRefused := cfgEmailChanged
+		cfgEmailRefused.Email = cfg.Email
 
 		resource.Test(t, resource.TestCase{
 			IsUnitTest:               true,
@@ -282,10 +285,15 @@ func TestAccUserResource(t *testing.T) {
 					Config:      cfgEmailChanged.String(t),
 					ExpectError: regexp.MustCompile(`Insufficient Permissions or Unsupported Coder Version`),
 				},
-				// The failed update changed nothing
+				// A refused email must not keep the user from being suspended
 				{
-					Config:   cfg.String(t),
-					PlanOnly: true,
+					PreConfig: func() {
+						user, err := client.User(ctx, "managed")
+						require.NoError(t, err)
+						assert.Equal(t, codersdk.UserStatusSuspended, user.Status)
+						assert.Equal(t, "managed@coder.com", user.Email)
+					},
+					Config: cfgEmailRefused.String(t),
 				},
 			},
 		})
