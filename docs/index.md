@@ -80,6 +80,21 @@ resource "coderd_template" "example" {
 ### Optional
 
 - `default_organization_id` (String) Default organization ID to use when creating resources. Defaults to the first organization the token has access to.
+- `features` (Block, Optional) Opt in to changes in how the provider behaves. (see [below for nested schema](#nestedblock--features))
 - `headers` (Map of String) Additional HTTP headers to include in all API requests. Provide as a map of header names to values. For example, set `X-Coder-Bypass-Ratelimit` to `"true"` to bypass rate limits (requires Owner role). Can also be specified with the `CODER_HEADER` environment variable as comma-separated `key=value` pairs (CSV format, matching the coder CLI).
 - `token` (String) API token for communicating with the deployment. Most resource types require elevated permissions. Defaults to `$CODER_SESSION_TOKEN`.
 - `url` (String) URL to the Coder deployment. Defaults to `$CODER_URL`.
+
+<a id="nestedblock--features"></a>
+### Nested Schema for `features`
+
+Optional:
+
+- `user` (Block, Optional) Settings for `coderd_user`. (see [below for nested schema](#nestedblock--features--user))
+
+<a id="nestedblock--features--user"></a>
+### Nested Schema for `features.user`
+
+Optional:
+
+- `update_email_in_place` (Boolean) Whether a changed `email` updates the user in place. By default, Terraform deletes the user and creates a new one. Uses an experimental Coder endpoint. Requires a Coder deployment running v2.38.0 or later.

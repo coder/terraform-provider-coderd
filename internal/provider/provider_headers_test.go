@@ -23,9 +23,13 @@ func newTestConfigType() tftypes.Object {
 			"headers": tftypes.Map{
 				ElementType: tftypes.String,
 			},
+			"features": testFeaturesType,
 		},
 	}
 }
+
+var testUserFeaturesType = tftypes.Object{AttributeTypes: map[string]tftypes.Type{"update_email_in_place": tftypes.Bool}}
+var testFeaturesType = tftypes.Object{AttributeTypes: map[string]tftypes.Type{"user": testUserFeaturesType}}
 
 func newMockServer(headersOut *atomic.Value) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -80,6 +84,7 @@ func TestProviderHeaders_HCLConfig(t *testing.T) {
 		"url":                     tftypes.NewValue(tftypes.String, srv.URL),
 		"token":                   tftypes.NewValue(tftypes.String, "test-token"),
 		"default_organization_id": tftypes.NewValue(tftypes.String, nil),
+		"features":                tftypes.NewValue(testFeaturesType, nil),
 		"headers": tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{
 			"X-Custom-Header":          tftypes.NewValue(tftypes.String, "custom-value"),
 			"X-Coder-Bypass-Ratelimit": tftypes.NewValue(tftypes.String, "true"),
@@ -105,6 +110,7 @@ func TestProviderHeaders_EnvVar(t *testing.T) {
 		"url":                     tftypes.NewValue(tftypes.String, srv.URL),
 		"token":                   tftypes.NewValue(tftypes.String, "test-token"),
 		"default_organization_id": tftypes.NewValue(tftypes.String, nil),
+		"features":                tftypes.NewValue(testFeaturesType, nil),
 		"headers":                 tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 	})
 
@@ -127,6 +133,7 @@ func TestProviderHeaders_HCLOverridesEnv(t *testing.T) {
 		"url":                     tftypes.NewValue(tftypes.String, srv.URL),
 		"token":                   tftypes.NewValue(tftypes.String, "test-token"),
 		"default_organization_id": tftypes.NewValue(tftypes.String, nil),
+		"features":                tftypes.NewValue(testFeaturesType, nil),
 		"headers": tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{
 			"X-HCL-Header": tftypes.NewValue(tftypes.String, "hcl-wins"),
 		}),
@@ -150,6 +157,7 @@ func TestProviderHeaders_InvalidEnvVar(t *testing.T) {
 		"url":                     tftypes.NewValue(tftypes.String, srv.URL),
 		"token":                   tftypes.NewValue(tftypes.String, "test-token"),
 		"default_organization_id": tftypes.NewValue(tftypes.String, nil),
+		"features":                tftypes.NewValue(testFeaturesType, nil),
 		"headers":                 tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 	})
 
@@ -177,6 +185,7 @@ func TestProviderHeaders_NoHeaders(t *testing.T) {
 		"url":                     tftypes.NewValue(tftypes.String, srv.URL),
 		"token":                   tftypes.NewValue(tftypes.String, "test-token"),
 		"default_organization_id": tftypes.NewValue(tftypes.String, nil),
+		"features":                tftypes.NewValue(testFeaturesType, nil),
 		"headers":                 tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 	})
 
@@ -185,4 +194,26 @@ func TestProviderHeaders_NoHeaders(t *testing.T) {
 	headers := loadHeaders(t, &received)
 	assert.Empty(t, headers.Get("X-Custom-Header"))
 	assert.Empty(t, headers.Get("X-Coder-Bypass-Ratelimit"))
+}
+
+func TestProviderFeatures_UnknownSetting(t *testing.T) {
+	t.Parallel()
+
+	srv := newMockServer(nil)
+	defer srv.Close()
+
+	configResp := configureProvider(t, tftypes.NewValue(newTestConfigType(), map[string]tftypes.Value{
+		"url":                     tftypes.NewValue(tftypes.String, srv.URL),
+		"token":                   tftypes.NewValue(tftypes.String, "test-token"),
+		"default_organization_id": tftypes.NewValue(tftypes.String, nil),
+		"headers":                 tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+		"features": tftypes.NewValue(testFeaturesType, map[string]tftypes.Value{
+			"user": tftypes.NewValue(testUserFeaturesType, map[string]tftypes.Value{
+				"update_email_in_place": tftypes.NewValue(tftypes.Bool, tftypes.UnknownValue),
+			}),
+		}),
+	}))
+
+	require.Len(t, configResp.Diagnostics.Errors(), 1)
+	assert.Contains(t, configResp.Diagnostics.Errors()[0].Detail(), "`update_email_in_place` must be known at plan time")
 }

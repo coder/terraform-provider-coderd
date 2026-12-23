@@ -26,14 +26,33 @@ variable "email" {
   default = "jenkins@example.com"
 }
 
+variable "login_type" {
+  type    = string
+  default = "password"
+}
+
+variable "update_email_in_place" {
+  type    = bool
+  default = false
+}
+
+# verify.sh sets $CODER_URL and $CODER_SESSION_TOKEN.
+provider "coderd" {
+  features {
+    user {
+      update_email_in_place = var.update_email_in_place
+    }
+  }
+}
+
 resource "coderd_user" "jenkins" {
   username   = "jenkins"
   name       = var.name
   email      = var.email
   roles      = var.roles
   suspended  = var.suspended
-  login_type = "password"
-  password   = "SomeSecurePassw0rd!"
+  login_type = var.login_type
+  password   = var.login_type == "password" ? "SomeSecurePassw0rd!" : null
 }
 
 data "coderd_user" "jenkins" {

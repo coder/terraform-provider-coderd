@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/function"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -45,6 +46,9 @@ type CoderdProviderData struct {
 	Client                *codersdk.Client
 	DefaultOrganizationID uuid.UUID
 	features              atomic.Pointer[featureSnapshot]
+
+	// UpdateUserEmailInPlace is features.user.update_email_in_place.
+	UpdateUserEmailInPlace bool
 }
 
 // SetFeatures atomically replaces the cached feature entitlements.
@@ -84,6 +88,12 @@ type CoderdProviderModel struct {
 
 	DefaultOrganizationID UUID      `tfsdk:"default_organization_id"`
 	Headers               types.Map `tfsdk:"headers"`
+
+	Features *struct {
+		User *struct {
+			UpdateEmailInPlace types.Bool `tfsdk:"update_email_in_place"`
+		} `tfsdk:"user"`
+	} `tfsdk:"features"`
 }
 
 func (p *CoderdProvider) Metadata(ctx context.Context, req provider.MetadataRequest, resp *provider.MetadataResponse) {
@@ -119,6 +129,23 @@ The coderd provider can be used to manage resources on a Coder deployment. The p
 				Optional:    true,
 			},
 		},
+		Blocks: map[string]schema.Block{
+			"features": schema.SingleNestedBlock{
+				MarkdownDescription: "Opt in to changes in how the provider behaves.",
+				Blocks: map[string]schema.Block{
+					"user": schema.SingleNestedBlock{
+						MarkdownDescription: "Settings for `coderd_user`.",
+						Attributes: map[string]schema.Attribute{
+							"update_email_in_place": schema.BoolAttribute{
+								MarkdownDescription: "Whether a changed `email` updates the user in place. By default, Terraform deletes the user and creates a new one. " +
+									"Uses an experimental Coder endpoint. Requires a Coder deployment running v" + userEmailUpdateMinVersion + " or later.",
+								Optional: true,
+							},
+						},
+					},
+				},
+			},
+		},
 	}
 }
 
@@ -127,6 +154,18 @@ func (p *CoderdProvider) Configure(ctx context.Context, req provider.ConfigureRe
 	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)
 
 	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	var updateUserEmailInPlace types.Bool
+	if data.Features != nil && data.Features.User != nil {
+		updateUserEmailInPlace = data.Features.User.UpdateEmailInPlace
+	}
+	// Taking unknown as false would plan to delete a user whose email changed.
+	if updateUserEmailInPlace.IsUnknown() {
+		resp.Diagnostics.AddAttributeError(path.Root("features").AtName("user").AtName("update_email_in_place"),
+			"Unknown Provider Setting",
+			"The value of `update_email_in_place` must be known at plan time. Use a value that does not depend on a resource that is not created yet.")
 		return
 	}
 
@@ -211,8 +250,9 @@ func (p *CoderdProvider) Configure(ctx context.Context, req provider.ConfigureRe
 	}
 
 	providerData := &CoderdProviderData{
-		Client:                client,
-		DefaultOrganizationID: data.DefaultOrganizationID.ValueUUID(),
+		Client:                 client,
+		DefaultOrganizationID:  data.DefaultOrganizationID.ValueUUID(),
+		UpdateUserEmailInPlace: updateUserEmailInPlace.ValueBool(),
 	}
 	providerData.SetFeatures(entitlements.Features)
 	resp.DataSourceData = providerData
