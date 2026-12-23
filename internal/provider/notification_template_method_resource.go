@@ -200,14 +200,14 @@ func (r *NotificationTemplateMethodResource) ModifyPlan(ctx context.Context, req
 	}
 
 	if template.Method != "" && template.Method != plan.Method.ValueString() {
-		resp.Diagnostics.AddAttributeWarning(
-			path.Root("method"),
-			"Overwriting an out-of-band value",
-			fmt.Sprintf("The method of notification template %q is %q now, and applying will change it to %q. "+
-				"The plan does not show this change because the method is not in the Terraform state.\n\n"+
-				"To see the change in the plan, first run `terraform import coderd_notification_template_method.<name> %q`.",
-				template.Name, template.Method, plan.Method.ValueString(), template.Name),
-		)
+		detail := fmt.Sprintf("The method of notification template %q is %q now, and applying will change it to %q. "+
+			"The plan does not show this change because the method is not in the Terraform state.",
+			template.Name, template.Method, plan.Method.ValueString())
+		// Terraform refuses to import to an address that is already in state.
+		if req.State.Raw.IsNull() {
+			detail += fmt.Sprintf("\n\nTo see the change in the plan, first run `terraform import coderd_notification_template_method.<name> %q`.", template.Name)
+		}
+		resp.Diagnostics.AddAttributeWarning(path.Root("method"), "Overwriting an out-of-band value", detail)
 	}
 }
 

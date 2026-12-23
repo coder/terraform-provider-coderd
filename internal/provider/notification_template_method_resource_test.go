@@ -291,7 +291,10 @@ func TestNotificationTemplateMethodModifyPlan(t *testing.T) {
 				State: tfsdk.State{Schema: schemaResp.Schema, Raw: tc.state},
 			}, resp)
 
-			assert.Len(t, resp.Diagnostics.Warnings(), tc.wantWarnings)
+			if assert.Len(t, resp.Diagnostics.Warnings(), tc.wantWarnings) && tc.wantWarnings > 0 {
+				hasImportHint := strings.Contains(resp.Diagnostics.Warnings()[0].Detail(), "terraform import")
+				assert.Equal(t, tc.state.IsNull(), hasImportHint, "import only works for an address that is not in state")
+			}
 			if tc.wantError {
 				require.Len(t, resp.Diagnostics.Errors(), 1)
 				assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), `"Workspace Created", "Workspace Deleted"`)
