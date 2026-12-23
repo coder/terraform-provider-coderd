@@ -67,7 +67,7 @@ func (r *AgentsModelOverrideResource) Schema(ctx context.Context, req resource.S
 			"~> **Warning**\nThis resource is only compatible with Coder version [" + agentsModelOverrideMinVersion + "](https://github.com/coder/coder/releases/tag/v" + agentsModelOverrideMinVersion + ") and later.\n\n" +
 			"Pins a Coder Agents context, such as subagents or chat titles, to a model for one organization. See [model overrides](https://coder.com/docs/coder-agents/models#model-overrides).\n\n" +
 			"Use one resource per organization and context. If Coder already has a different override for the context, the plan fails. Import that override to manage it with Terraform.\n\n" +
-			"Destroying this resource clears the override.",
+			"Destroying this resource clears the override. Renaming it without a `moved` block can do the same.",
 		Attributes: map[string]schema.Attribute{
 			"organization_id": schema.StringAttribute{
 				MarkdownDescription: "Organization ID that the override applies to.",

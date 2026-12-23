@@ -8,7 +8,7 @@ description: |-
   This resource is only compatible with Coder version 2.37.0 https://github.com/coder/coder/releases/tag/v2.37.0 and later.
   Pins a Coder Agents context, such as subagents or chat titles, to a model for one organization. See model overrides https://coder.com/docs/coder-agents/models#model-overrides.
   Use one resource per organization and context. If Coder already has a different override for the context, the plan fails. Import that override to manage it with Terraform.
-  Destroying this resource clears the override.
+  Destroying this resource clears the override. Renaming it without a moved block can do the same.
 ---
 
 # coderd_agents_model_override (Resource)
@@ -22,7 +22,7 @@ Pins a Coder Agents context, such as subagents or chat titles, to a model for on
 
 Use one resource per organization and context. If Coder already has a different override for the context, the plan fails. Import that override to manage it with Terraform.
 
-Destroying this resource clears the override.
+Destroying this resource clears the override. Renaming it without a `moved` block can do the same.
 
 ## Example Usage
 
