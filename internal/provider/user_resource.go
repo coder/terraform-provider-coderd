@@ -97,7 +97,7 @@ func (r *UserResource) Schema(ctx context.Context, req resource.SchemaRequest, r
 			},
 			"email": schema.StringAttribute{
 				MarkdownDescription: "Email address of the user. Required unless `is_service_account` is `true`, in which case it must be omitted (service accounts have no email). " +
-					"Changing it requires Coder v" + userEmailUpdateMinVersion + " or later and a token of a user with the `owner` role, and revokes the user's API keys. " +
+					"Changing it requires Coder v" + userEmailUpdateMinVersion + " or later and a token of a user with the `owner` role, and revokes the user's API keys. Coder does not change the email of the user that owns the token. " +
 					"For `github` and `oidc` users, Coder sets the email from the identity provider at each login.",
 				Optional: true,
 				Computed: true,
@@ -474,7 +474,9 @@ func (r *UserResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		return
 	}
 
-	if data.Email.ValueString() != user.Email {
+	// An email that changed in Coder after the plan stays as it is, because the
+	// plan did not show that the API keys would be revoked.
+	if !data.Email.Equal(state.Email) && data.Email.ValueString() != user.Email {
 		tflog.Info(ctx, "updating user email")
 		err = client.UpdateUserEmail(ctx, codersdk.UpdateUserEmailRequest{
 			OldEmail: user.Email,

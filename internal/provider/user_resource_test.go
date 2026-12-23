@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -56,6 +57,9 @@ func TestAccUserResource(t *testing.T) {
 
 	cfgEmailCase := cfgEmailChanged
 	cfgEmailCase.Email = new("Example-New@coder.com")
+
+	cfgStalePlan := cfgEmailChanged
+	cfgStalePlan.Name = new("Example Newer")
 
 	cfg4 := cfgEmailChanged
 	cfg4.LoginType = new("github")
@@ -148,6 +152,30 @@ func TestAccUserResource(t *testing.T) {
 				Config:      cfgEmailCase.String(t),
 				PlanOnly:    true,
 				ExpectError: regexp.MustCompile(`differs only in letter case`),
+			},
+			// An apply must not revert an email that changed after the plan
+			{
+				Config: cfgStalePlan.String(t),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						planCheckFunc(func(ctx context.Context) error {
+							return client.UpdateUserEmail(ctx, codersdk.UpdateUserEmailRequest{
+								OldEmail: *cfgStalePlan.Email,
+								NewEmail: "example-moved@coder.com",
+							})
+						}),
+					},
+				},
+				Check: func(*terraform.State) error {
+					user, err := client.User(ctx, "exampleNew")
+					if err != nil {
+						return err
+					}
+					assert.Equal(t, "Example Newer", user.Name)
+					assert.Equal(t, "example-moved@coder.com", user.Email)
+					return nil
+				},
+				ExpectNonEmptyPlan: true,
 			},
 			// Replace triggered
 			{
@@ -667,6 +695,13 @@ func TestUserResourceEmailChangeWarning(t *testing.T) {
 			assert.Len(t, resp.Diagnostics.Warnings(), tc.wantWarnings)
 		})
 	}
+}
+
+// planCheckFunc runs between the plan and the apply of a test step.
+type planCheckFunc func(ctx context.Context) error
+
+func (f planCheckFunc) CheckPlan(ctx context.Context, _ plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	resp.Error = f(ctx)
 }
 
 type testAccUserResourceConfig struct {

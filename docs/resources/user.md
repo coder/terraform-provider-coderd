@@ -63,7 +63,7 @@ resource "coderd_user" "automation" {
 
 ### Optional
 
-- `email` (String) Email address of the user. Required unless `is_service_account` is `true`, in which case it must be omitted (service accounts have no email). Changing it requires Coder v2.38.0 or later and a token of a user with the `owner` role, and revokes the user's API keys. For `github` and `oidc` users, Coder sets the email from the identity provider at each login.
+- `email` (String) Email address of the user. Required unless `is_service_account` is `true`, in which case it must be omitted (service accounts have no email). Changing it requires Coder v2.38.0 or later and a token of a user with the `owner` role, and revokes the user's API keys. Coder does not change the email of the user that owns the token. For `github` and `oidc` users, Coder sets the email from the identity provider at each login.
 - `is_service_account` (Boolean) Whether the user is a service account. Service accounts are admin-managed accounts that cannot log in interactively: they have no password or email and use `login_type` `none`. A service account does not consume a licensed user seat. Changing this attribute forces replacement.
 - `login_type` (String) Type of login for the user. Valid types are `none`, `password`, `github`, and `oidc`. Defaults to `none` for a new user, which Coder v2.36.0 and later accept only for service accounts.
 - `name` (String) Display name of the user. Defaults to username.
