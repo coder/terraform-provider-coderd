@@ -46,6 +46,12 @@ variable "retention_days" {
   default = 365
 }
 
+# Needs the experiment chat-project-sharing.
+variable "share_project" {
+  type    = bool
+  default = false
+}
+
 # Needs a Premium license.
 variable "second_organization" {
   type    = bool
@@ -149,6 +155,11 @@ resource "coderd_agents_project" "billing" {
   instructions    = <<-EOT
     Run `make test` before you open a pull request.
   EOT
+
+  acl = var.share_project ? {
+    users  = []
+    groups = [{ id = data.coderd_organization.default.id, role = "use" }]
+  } : null
 }
 
 resource "coderd_agents_skill_settings" "default" {

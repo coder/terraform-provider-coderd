@@ -2,13 +2,17 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/coder/coder/v2/codersdk"
 	"github.com/coder/terraform-provider-coderd/internal/codersdkvalidator"
 	"github.com/google/uuid"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -17,6 +21,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
 
@@ -45,6 +50,28 @@ type AgentsProjectResourceModel struct {
 	Description    types.String                `tfsdk:"description"`
 	Icon           types.String                `tfsdk:"icon"`
 	Instructions   agentsSystemPromptTextValue `tfsdk:"instructions"`
+	// If null, Terraform sends no request about the access list.
+	ACL types.Object `tfsdk:"acl"`
+}
+
+type agentsProjectACL struct {
+	Users  []agentsProjectACLEntry `tfsdk:"users"`
+	Groups []agentsProjectACLEntry `tfsdk:"groups"`
+}
+
+type agentsProjectACLEntry struct {
+	ID   UUID         `tfsdk:"id"`
+	Role types.String `tfsdk:"role"`
+}
+
+var agentsProjectACLEntriesType = types.SetType{ElemType: types.ObjectType{AttrTypes: map[string]attr.Type{
+	"id":   UUIDType,
+	"role": types.StringType,
+}}}
+
+var agentsProjectACLAttrTypes = map[string]attr.Type{
+	"users":  agentsProjectACLEntriesType,
+	"groups": agentsProjectACLEntriesType,
 }
 
 func (r *AgentsProjectResource) experimentalClient() *codersdk.ExperimentalClient {
@@ -60,7 +87,7 @@ func (r *AgentsProjectResource) Schema(ctx context.Context, req resource.SchemaR
 		MarkdownDescription: "~> This resource is experimental. Changes are expected, and it is not recommended for production use.\n\n" +
 			"~> **Warning**\nThis resource is only compatible with Coder version [" + agentsProjectMinVersion + "](https://github.com/coder/coder/releases/tag/v" + agentsProjectMinVersion + ") and later.\n\n" +
 			"Manages a [project](https://coder.com/docs/coder-agents/projects) for Coder Agents.\n\n" +
-			"The user of the token that creates the project owns it. A project is private to its owner, and a user can own at most 100 projects.\n\n" +
+			"The user of the token that creates the project owns it. A project is private to its owner until you share it with `acl`, and a user can own at most 100 projects.\n\n" +
 			"~> **Warning**\nDestroying a project deletes its instructions, skills and memories. Its chats are kept.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -118,6 +145,40 @@ func (r *AgentsProjectResource) Schema(ctx context.Context, req resource.SchemaR
 					codersdkvalidator.PromptText(),
 				},
 			},
+			"acl": schema.SingleNestedAttribute{
+				MarkdownDescription: "Users and groups that the project is shared with. The owner always has access. " +
+					"If null, ACL policies will not be added, removed, or read by Terraform, so a project stays shared when you remove `acl`. " +
+					"To stop sharing, set `users` and `groups` to `[]`. " +
+					"Requires the `chat-project-sharing` experiment on the Coder server.",
+				Optional: true,
+				Attributes: map[string]schema.Attribute{
+					"users":  agentsProjectACLEntriesAttribute(""),
+					"groups": agentsProjectACLEntriesAttribute("To share with the whole organization, use the organization ID, which is the ID of the `Everyone` group."),
+				},
+			},
+		},
+	}
+}
+
+func agentsProjectACLEntriesAttribute(description string) schema.SetNestedAttribute {
+	return schema.SetNestedAttribute{
+		MarkdownDescription: description,
+		Required:            true,
+		Validators:          []validator.Set{agentsProjectOneRoleValidator{}},
+		NestedObject: schema.NestedAttributeObject{
+			Attributes: map[string]schema.Attribute{
+				"id": schema.StringAttribute{
+					CustomType: UUIDType,
+					Required:   true,
+				},
+				"role": schema.StringAttribute{
+					MarkdownDescription: "`use` can start chats in the project. `admin` can also change the project, its instructions and its access list.",
+					Required:            true,
+					Validators: []validator.String{
+						stringvalidator.OneOf(string(codersdk.ChatProjectRoleUse), string(codersdk.ChatProjectRoleAdmin)),
+					},
+				},
+			},
 		},
 	}
 }
@@ -142,6 +203,73 @@ func (r *AgentsProjectResource) ModifyPlan(ctx context.Context, req resource.Mod
 		"Experimental Resource",
 		"coderd_agents_project is experimental. Changes are expected, and it is not recommended for production use.",
 	)
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+
+	var plan, state AgentsProjectResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if !req.State.Raw.IsNull() {
+		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	}
+	if resp.Diagnostics.HasError() || plan.ACL.IsUnknown() || plan.ACL.Equal(state.ACL) {
+		return
+	}
+	if plan.ACL.IsNull() {
+		// The plan shows every entry as removed, but nobody loses access.
+		if acl := decodeAgentsProjectACL(ctx, state.ACL, &resp.Diagnostics); len(acl.Users)+len(acl.Groups) > 0 && plan.OrganizationID.Equal(state.OrganizationID) {
+			resp.Diagnostics.AddAttributeWarning(
+				path.Root("acl"),
+				"Project Stays Shared",
+				"Without `acl`, Terraform does not change who can use the project, so the users and groups in the list keep their access. "+
+					"To stop sharing the project, set `users` and `groups` to `[]`.",
+			)
+		}
+		return
+	}
+
+	if r.sharingIsOff(ctx) {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("acl"),
+			"Project Sharing Is Off",
+			"The Coder server must run with `CODER_EXPERIMENTS=chat-project-sharing` to share a project. "+
+				"If it already has other experiments, add this one to the list.",
+		)
+	}
+
+	ownerID := state.OwnerID.ValueUUID()
+	// True for a create, and for a replacement, which gets a new owner.
+	if !plan.OrganizationID.Equal(state.OrganizationID) {
+		me, err := r.data.Client.User(ctx, codersdk.Me)
+		if err != nil {
+			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to get current user, got error: %s", err))
+			return
+		}
+		ownerID = me.ID
+	}
+	acl := decodeAgentsProjectACL(ctx, plan.ACL, &resp.Diagnostics)
+	if slices.ContainsFunc(acl.Users, func(user agentsProjectACLEntry) bool { return user.ID.ValueUUID() == ownerID }) {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("acl").AtName("users"),
+			"Project Owner in Access List",
+			fmt.Sprintf("The owner of a project always has access. Remove the owner, user %s, from the list.", ownerID),
+		)
+	}
+}
+
+// sharingIsOff reports whether Coder has an experiment for project sharing
+// that is not on. A version without the experiment can share projects.
+func (r *AgentsProjectResource) sharingIsOff(ctx context.Context) bool {
+	available, err := r.data.Client.SafeExperiments(ctx)
+	var enabled codersdk.Experiments
+	if err == nil {
+		enabled, err = r.data.Client.Experiments(ctx)
+	}
+	if err != nil {
+		tflog.Debug(ctx, "skipping the check of the project sharing experiment", map[string]any{"error": err.Error()})
+		return false
+	}
+	return slices.Contains(available.Safe, codersdk.ExperimentChatProjectSharing) && !enabled.Enabled(codersdk.ExperimentChatProjectSharing)
 }
 
 func (r *AgentsProjectResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -162,9 +290,12 @@ func (r *AgentsProjectResource) Create(ctx context.Context, req resource.CreateR
 		return
 	}
 
-	state := AgentsProjectResourceModel{OrganizationID: plan.OrganizationID}
+	state := AgentsProjectResourceModel{OrganizationID: plan.OrganizationID, ACL: types.ObjectNull(agentsProjectACLAttrTypes)}
 	state.setProject(project)
 	resp.Diagnostics.Append(r.updateInstructions(ctx, &state, plan.Instructions)...)
+	if !resp.Diagnostics.HasError() {
+		resp.Diagnostics.Append(r.updateACL(ctx, &state, plan.ACL)...)
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -191,6 +322,22 @@ func (r *AgentsProjectResource) Read(ctx context.Context, req resource.ReadReque
 		return
 	}
 
+	if !state.ACL.IsNull() {
+		stored, err := r.experimentalClient().ChatProjectACL(ctx, state.OrganizationID.ValueUUID(), project.ID)
+		var apiErr *codersdk.Error
+		if errors.As(err, &apiErr) && apiErr.StatusCode() == http.StatusForbidden {
+			// An error would also block the plan that removes acl.
+			resp.Diagnostics.AddWarning("Client Warning", fmt.Sprintf("Terraform keeps the access list of project %s in state as it is, because Coder refused to return the list: %s", state.ID.ValueString(), err))
+		} else if err != nil {
+			resp.Diagnostics.Append(agentsProjectDiag("read the access list of project "+state.ID.ValueString(), err)...)
+			return
+		} else if acl := newAgentsProjectACL(stored); acl.changesTo(decodeAgentsProjectACL(ctx, state.ACL, &resp.Diagnostics)) != nil {
+			var diags diag.Diagnostics
+			state.ACL, diags = types.ObjectValueFrom(ctx, agentsProjectACLAttrTypes, acl)
+			resp.Diagnostics.Append(diags...)
+		}
+	}
+
 	state.setProject(*project)
 	state.setInstructions(instructions)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
@@ -205,6 +352,12 @@ func (r *AgentsProjectResource) Update(ctx context.Context, req resource.UpdateR
 	}
 
 	tflog.Info(ctx, "updating Agents project", map[string]any{"id": state.ID.ValueString()})
+	// First, so that nobody who loses access sees the new instructions.
+	resp.Diagnostics.Append(r.updateACL(ctx, &state, plan.ACL)...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("acl"), state.ACL)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	if patch := plan.updateRequest(state); patch != (codersdk.UpdateChatProjectRequest{}) {
 		project, err := r.experimentalClient().UpdateChatProject(ctx, state.OrganizationID.ValueUUID(), state.ID.ValueUUID(), patch)
 		if err != nil {
@@ -301,6 +454,100 @@ func (r *AgentsProjectResource) updateInstructions(ctx context.Context, state *A
 	return nil
 }
 
+// updateACL makes the access list in Coder equal to the planned one, unless
+// that is null. If a request fails, state keeps the list it has.
+func (r *AgentsProjectResource) updateACL(ctx context.Context, state *AgentsProjectResourceModel, planned types.Object) (diags diag.Diagnostics) {
+	if !planned.IsNull() && !planned.Equal(state.ACL) {
+		want := decodeAgentsProjectACL(ctx, planned, &diags)
+		if diags.HasError() {
+			return diags
+		}
+		stored, err := r.experimentalClient().ChatProjectACL(ctx, state.OrganizationID.ValueUUID(), state.ID.ValueUUID())
+		if err == nil {
+			if changes := newAgentsProjectACL(stored).changesTo(want); changes != nil {
+				err = r.experimentalClient().UpdateChatProjectACL(ctx, state.OrganizationID.ValueUUID(), state.ID.ValueUUID(), *changes)
+			}
+		}
+		if err != nil {
+			return agentsProjectDiag("update the access list of project "+state.ID.ValueString(), err)
+		}
+	}
+	state.ACL = planned
+	return diags
+}
+
+// decodeAgentsProjectACL leaves lists, entries and values that are not known
+// yet empty.
+func decodeAgentsProjectACL(ctx context.Context, value types.Object, diags *diag.Diagnostics) (acl agentsProjectACL) {
+	diags.Append(value.As(ctx, &acl, basetypes.ObjectAsOptions{UnhandledUnknownAsEmpty: true})...)
+	return acl
+}
+
+func newAgentsProjectACL(stored codersdk.ChatProjectACL) agentsProjectACL {
+	acl := agentsProjectACL{Users: []agentsProjectACLEntry{}, Groups: []agentsProjectACLEntry{}}
+	for _, user := range stored.Users {
+		acl.Users = append(acl.Users, agentsProjectACLEntry{ID: UUIDValue(user.ID), Role: types.StringValue(string(user.Role))})
+	}
+	for _, group := range stored.Groups {
+		acl.Groups = append(acl.Groups, agentsProjectACLEntry{ID: UUIDValue(group.ID), Role: types.StringValue(string(group.Role))})
+	}
+	return acl
+}
+
+// changesTo returns the request that turns the list a into want, or nil if
+// they are equal.
+func (a agentsProjectACL) changesTo(want agentsProjectACL) *codersdk.UpdateChatProjectACL {
+	users, groups := agentsProjectRoleChanges(a.Users, want.Users), agentsProjectRoleChanges(a.Groups, want.Groups)
+	if len(users) == 0 && len(groups) == 0 {
+		return nil
+	}
+	return &codersdk.UpdateChatProjectACL{UserRoles: users, GroupRoles: groups}
+}
+
+func agentsProjectRoleChanges(stored, want []agentsProjectACLEntry) map[string]codersdk.ChatProjectRole {
+	changes := make(map[string]codersdk.ChatProjectRole)
+	for _, entry := range want {
+		changes[entry.ID.ValueUUID().String()] = codersdk.ChatProjectRole(entry.Role.ValueString())
+	}
+	for _, entry := range stored {
+		id := entry.ID.ValueUUID().String()
+		if role, ok := changes[id]; !ok {
+			changes[id] = codersdk.ChatProjectRoleDeleted
+		} else if string(role) == entry.Role.ValueString() {
+			delete(changes, id)
+		}
+	}
+	return changes
+}
+
+// agentsProjectOneRoleValidator refuses a list that has an ID twice with
+// different roles.
+type agentsProjectOneRoleValidator struct{}
+
+func (agentsProjectOneRoleValidator) Description(context.Context) string {
+	return "each ID must have one role"
+}
+
+func (v agentsProjectOneRoleValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (agentsProjectOneRoleValidator) ValidateSet(ctx context.Context, req validator.SetRequest, resp *validator.SetResponse) {
+	var entries []agentsProjectACLEntry
+	resp.Diagnostics.Append(req.ConfigValue.ElementsAs(ctx, &entries, true)...)
+	roles := make(map[uuid.UUID]types.String)
+	for _, entry := range entries {
+		id := entry.ID.ValueUUID()
+		if id == uuid.Nil || entry.Role.IsUnknown() {
+			continue
+		}
+		if role, ok := roles[id]; ok && !role.Equal(entry.Role) {
+			resp.Diagnostics.AddAttributeError(req.Path, "Conflicting Roles", fmt.Sprintf("The list has %s with the roles %s and %s. An ID can have only one role.", id, role, entry.Role))
+		}
+		roles[id] = entry.Role
+	}
+}
+
 func (m AgentsProjectResourceModel) updateRequest(state AgentsProjectResourceModel) codersdk.UpdateChatProjectRequest {
 	var req codersdk.UpdateChatProjectRequest
 	if !m.Name.Equal(state.Name) {
@@ -332,7 +579,7 @@ func agentsProjectDiag(action string, err error) (diags diag.Diagnostics) {
 	detail := fmt.Sprintf("Unable to %s, got error: %s", action, err)
 	if isHTTPNotFound(err) {
 		summary = "Agents Project Not Found, Insufficient Permissions, or Unsupported Coder Version"
-		detail += "\n\nThe token must belong to the owner of the project, an organization admin or a deployment owner. " +
+		detail += "\n\nThe token must belong to the owner of the project, a user with the `admin` role on the project, an organization admin or a deployment owner. " +
 			"The Coder server must be version " + agentsProjectMinVersion + " or later."
 	}
 	diags.AddError(summary, detail)
