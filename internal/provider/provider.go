@@ -276,6 +276,7 @@ func (p *CoderdProvider) Resources(ctx context.Context) []func() resource.Resour
 		NewAIModelPriceResource,
 		NewAIGroupBudgetResource,
 		NewAIUserBudgetOverrideResource,
+		NewAIGatewayKeyResource,
 		NewAgentsMCPServerResource,
 		NewAgentsModelResource,
 		NewAgentsModelOverrideResource,
