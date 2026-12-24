@@ -2,7 +2,10 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"slices"
 
 	"github.com/coder/coder/v2/codersdk"
 	"github.com/hashicorp/terraform-plugin-framework-validators/datasourcevalidator"
@@ -33,12 +36,21 @@ type OrganizationDataSourceModel struct {
 	IsDefault types.Bool   `tfsdk:"is_default"`
 	Name      types.String `tfsdk:"name"`
 
+	DisplayName      types.String `tfsdk:"display_name"`
+	Description      types.String `tfsdk:"description"`
+	Icon             types.String `tfsdk:"icon"`
 	CreatedAt        types.Int64  `tfsdk:"created_at"`
 	UpdatedAt        types.Int64  `tfsdk:"updated_at"`
 	WorkspaceSharing types.String `tfsdk:"workspace_sharing"`
 	// TODO: This could reasonably store some User object - though we may need to make additional queries depending on what fields we
 	// want, or to have one consistent user type for all data sources.
 	Members types.Set `tfsdk:"members"`
+
+	DefaultOrgMemberRoles types.Set `tfsdk:"default_org_member_roles"`
+
+	OrgSyncIdpGroups types.Set    `tfsdk:"org_sync_idp_groups"`
+	GroupSync        types.Object `tfsdk:"group_sync"`
+	RoleSync         types.Object `tfsdk:"role_sync"`
 }
 
 func (d *OrganizationDataSource) Metadata(ctx context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -70,6 +82,18 @@ This data source is only compatible with Coder version [2.13.0](https://github.c
 				Optional:            true,
 				Computed:            true,
 			},
+			"display_name": schema.StringAttribute{
+				MarkdownDescription: "Display name of the organization.",
+				Computed:            true,
+			},
+			"description": schema.StringAttribute{
+				MarkdownDescription: "Description of the organization.",
+				Computed:            true,
+			},
+			"icon": schema.StringAttribute{
+				MarkdownDescription: "URL of the organization's icon.",
+				Computed:            true,
+			},
 			"created_at": schema.Int64Attribute{
 				MarkdownDescription: "Unix timestamp when the organization was created.",
 				Computed:            true,
@@ -87,6 +111,60 @@ This data source is only compatible with Coder version [2.13.0](https://github.c
 				MarkdownDescription: "Members of the organization, by ID",
 				Computed:            true,
 				ElementType:         UUIDType,
+			},
+
+			"default_org_member_roles": schema.SetAttribute{
+				MarkdownDescription: "Built-in organization role names that are unioned into every member's effective roles. " +
+					"Changes propagate to members on their next request. Requires a Coder deployment running v2.37.0 or later.",
+				Computed:    true,
+				ElementType: types.StringType,
+			},
+
+			"org_sync_idp_groups": schema.SetAttribute{
+				MarkdownDescription: "Claims from the IdP provider that will give users access to this organization. " +
+					"Null unless the token belongs to an Owner or a User Admin.",
+				Computed:    true,
+				ElementType: types.StringType,
+			},
+			"group_sync": schema.SingleNestedAttribute{
+				MarkdownDescription: "Group sync settings to sync groups from an IdP. " +
+					"Null unless the token belongs to an Owner, User Admin, Organization Admin or Organization User Admin.",
+				Computed: true,
+				Attributes: map[string]schema.Attribute{
+					"field": schema.StringAttribute{
+						MarkdownDescription: "The claim field that specifies what groups a user should be in.",
+						Computed:            true,
+					},
+					"regex_filter": schema.StringAttribute{
+						MarkdownDescription: "A regular expression that filters the groups returned by the OIDC provider. Any group not matched is ignored.",
+						Computed:            true,
+					},
+					"auto_create_missing": schema.BoolAttribute{
+						MarkdownDescription: "Whether groups will be created if they are missing.",
+						Computed:            true,
+					},
+					"mapping": schema.MapAttribute{
+						MarkdownDescription: "A map from OIDC group name to Coder group ID.",
+						Computed:            true,
+						ElementType:         types.ListType{ElemType: UUIDType},
+					},
+				},
+			},
+			"role_sync": schema.SingleNestedAttribute{
+				MarkdownDescription: "Role sync settings to sync organization roles from an IdP. " +
+					"Null for the same tokens as `group_sync`.",
+				Computed: true,
+				Attributes: map[string]schema.Attribute{
+					"field": schema.StringAttribute{
+						MarkdownDescription: "The claim field that specifies what organization roles a user should be given.",
+						Computed:            true,
+					},
+					"mapping": schema.MapAttribute{
+						MarkdownDescription: "A map from OIDC group name to Coder organization role.",
+						Computed:            true,
+						ElementType:         types.ListType{ElemType: types.StringType},
+					},
+				},
 			},
 		},
 	}
@@ -178,6 +256,9 @@ func (d *OrganizationDataSource) Read(ctx context.Context, req datasource.ReadRe
 	data.ID = UUIDValue(org.ID)
 	data.Name = types.StringValue(org.Name)
 	data.IsDefault = types.BoolValue(org.IsDefault)
+	data.DisplayName = types.StringValue(org.DisplayName)
+	data.Description = types.StringValue(org.Description)
+	data.Icon = types.StringValue(org.Icon)
 	data.CreatedAt = types.Int64Value(org.CreatedAt.Unix())
 	data.UpdatedAt = types.Int64Value(org.UpdatedAt.Unix())
 	workspaceSharing, err := fetchWorkspaceSharingValue(ctx, client, org.ID.String())
@@ -198,8 +279,77 @@ func (d *OrganizationDataSource) Read(ctx context.Context, req datasource.ReadRe
 	}
 	data.Members = types.SetValueMust(UUIDType, memberIDs)
 
+	defaultOrgMemberRoles, diags := defaultOrgMemberRolesValueFromAPI(ctx, org.DefaultOrgMemberRoles)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	data.DefaultOrgMemberRoles = defaultOrgMemberRoles
+
+	// The config leaves the sync attributes null, and they stay null when
+	// Coder does not let the token read them.
+	orgSync, err := client.OrganizationIDPSyncSettings(ctx)
+	if err == nil {
+		claims := []attr.Value{}
+		for claim, orgIDs := range orgSync.Mapping {
+			if slices.Contains(orgIDs, org.ID) {
+				claims = append(claims, types.StringValue(claim))
+			}
+		}
+		data.OrgSyncIdpGroups = types.SetValueMust(types.StringType, claims)
+	} else if !isForbiddenOrNotFound(err) {
+		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to get organization sync settings, got error: %s", err))
+		return
+	}
+
+	groupSync, err := client.GroupIDPSyncSettings(ctx, org.ID.String())
+	if err == nil {
+		var regexFilter string
+		if groupSync.RegexFilter != nil {
+			regexFilter = groupSync.RegexFilter.String()
+		}
+		data.GroupSync = GroupSyncModel{
+			Field:             stringValueOrNull(groupSync.Field),
+			RegexFilter:       stringValueOrNull(regexFilter),
+			AutoCreateMissing: types.BoolValue(groupSync.AutoCreateMissing),
+			Mapping:           syncMappingValue(UUIDType, groupSync.Mapping, UUIDValue),
+		}.ValueObject()
+	} else if !isForbiddenOrNotFound(err) {
+		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to get organization group sync settings, got error: %s", err))
+		return
+	}
+
+	roleSync, err := client.RoleIDPSyncSettings(ctx, org.ID.String())
+	if err == nil {
+		data.RoleSync = RoleSyncModel{
+			Field:   stringValueOrNull(roleSync.Field),
+			Mapping: syncMappingValue(types.StringType, roleSync.Mapping, types.StringValue),
+		}.ValueObject()
+	} else if !isForbiddenOrNotFound(err) {
+		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to get organization role sync settings, got error: %s", err))
+		return
+	}
+
 	// Save data into Terraform state
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+}
+
+func isForbiddenOrNotFound(err error) bool {
+	var sdkErr *codersdk.Error
+	return errors.As(err, &sdkErr) &&
+		(sdkErr.StatusCode() == http.StatusForbidden || sdkErr.StatusCode() == http.StatusNotFound)
+}
+
+func syncMappingValue[T any, V attr.Value](elemType attr.Type, mapping map[string][]T, value func(T) V) types.Map {
+	claims := make(map[string]attr.Value, len(mapping))
+	for claim, targets := range mapping {
+		values := make([]attr.Value, 0, len(targets))
+		for _, target := range targets {
+			values = append(values, value(target))
+		}
+		claims[claim] = types.ListValueMust(elemType, values)
+	}
+	return types.MapValueMust(types.ListType{ElemType: elemType}, claims)
 }
 
 func (d *OrganizationDataSource) ConfigValidators(_ context.Context) []datasource.ConfigValidator {

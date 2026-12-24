@@ -52,6 +52,32 @@ resource "coderd_group" "example" {
 ### Read-Only
 
 - `created_at` (Number) Unix timestamp when the organization was created.
+- `default_org_member_roles` (Set of String) Built-in organization role names that are unioned into every member's effective roles. Changes propagate to members on their next request. Requires a Coder deployment running v2.37.0 or later.
+- `description` (String) Description of the organization.
+- `display_name` (String) Display name of the organization.
+- `group_sync` (Attributes) Group sync settings to sync groups from an IdP. Null unless the token belongs to an Owner, User Admin, Organization Admin or Organization User Admin. (see [below for nested schema](#nestedatt--group_sync))
+- `icon` (String) URL of the organization's icon.
 - `members` (Set of String) Members of the organization, by ID
+- `org_sync_idp_groups` (Set of String) Claims from the IdP provider that will give users access to this organization. Null unless the token belongs to an Owner or a User Admin.
+- `role_sync` (Attributes) Role sync settings to sync organization roles from an IdP. Null for the same tokens as `group_sync`. (see [below for nested schema](#nestedatt--role_sync))
 - `updated_at` (Number) Unix timestamp when the organization was last updated.
 - `workspace_sharing` (String) Whose workspaces in the organization can be shared: `everyone`, `service_accounts` or `none`.
+
+<a id="nestedatt--group_sync"></a>
+### Nested Schema for `group_sync`
+
+Read-Only:
+
+- `auto_create_missing` (Boolean) Whether groups will be created if they are missing.
+- `field` (String) The claim field that specifies what groups a user should be in.
+- `mapping` (Map of List of String) A map from OIDC group name to Coder group ID.
+- `regex_filter` (String) A regular expression that filters the groups returned by the OIDC provider. Any group not matched is ignored.
+
+
+<a id="nestedatt--role_sync"></a>
+### Nested Schema for `role_sync`
+
+Read-Only:
+
+- `field` (String) The claim field that specifies what organization roles a user should be given.
+- `mapping` (Map of List of String) A map from OIDC group name to Coder organization role.
