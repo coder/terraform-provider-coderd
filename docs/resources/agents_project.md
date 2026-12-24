@@ -7,7 +7,7 @@ description: |-
   ~> Warning
   This resource is only compatible with Coder version 2.39.0 https://github.com/coder/coder/releases/tag/v2.39.0 and later.
   Manages a project https://coder.com/docs/coder-agents/projects for Coder Agents.
-  The user of the token that creates the project owns it. A project is private to its owner, and a user can own at most 100 projects.
+  The user of the token that creates the project owns it. A project is private to its owner until you share it with acl, and a user can own at most 100 projects.
   ~> Warning
   Destroying a project deletes its instructions, skills and memories. Its chats are kept.
 ---
@@ -21,7 +21,7 @@ This resource is only compatible with Coder version [2.39.0](https://github.com/
 
 Manages a [project](https://coder.com/docs/coder-agents/projects) for Coder Agents.
 
-The user of the token that creates the project owns it. A project is private to its owner, and a user can own at most 100 projects.
+The user of the token that creates the project owns it. A project is private to its owner until you share it with `acl`, and a user can own at most 100 projects.
 
 ~> **Warning**
 Destroying a project deletes its instructions, skills and memories. Its chats are kept.
@@ -33,6 +33,15 @@ data "coderd_organization" "default" {
   is_default = true
 }
 
+data "coderd_user" "lead" {
+  username = "billing-lead"
+}
+
+resource "coderd_group" "billing" {
+  organization_id = data.coderd_organization.default.id
+  name            = "billing"
+}
+
 resource "coderd_agents_project" "example" {
   organization_id = data.coderd_organization.default.id
   name            = "Billing service"
@@ -42,6 +51,11 @@ resource "coderd_agents_project" "example" {
     The code is in the `billing` repository.
     Run `make test` before you open a pull request.
   EOT
+
+  acl = {
+    users  = [{ id = data.coderd_user.lead.id, role = "admin" }]
+    groups = [{ id = coderd_group.billing.id, role = "use" }]
+  }
 }
 ```
 
@@ -55,6 +69,7 @@ resource "coderd_agents_project" "example" {
 
 ### Optional
 
+- `acl` (Attributes) Users and groups that the project is shared with. The owner always has access. If null, ACL policies will not be added, removed, or read by Terraform, so a project stays shared when you remove `acl`. To stop sharing, set `users` and `groups` to `[]`. Requires the `chat-project-sharing` experiment on the Coder server. (see [below for nested schema](#nestedatt--acl))
 - `description` (String) Project description, at most 1024 characters.
 - `icon` (String) URL or path of the icon, for example `/emojis/1f680.png`.
 - `instructions` (String) Text that Coder adds to the system prompt of every chat in the project, at most 128 KiB unless the deployment changes `CODER_CHAT_MAX_PROMPT_BYTES`.
@@ -63,6 +78,31 @@ resource "coderd_agents_project" "example" {
 
 - `id` (String) Project ID.
 - `owner_id` (String) ID of the user who owns the project.
+
+<a id="nestedatt--acl"></a>
+### Nested Schema for `acl`
+
+Required:
+
+- `groups` (Attributes Set) To share with the whole organization, use the organization ID, which is the ID of the `Everyone` group. (see [below for nested schema](#nestedatt--acl--groups))
+- `users` (Attributes Set) (see [below for nested schema](#nestedatt--acl--users))
+
+<a id="nestedatt--acl--groups"></a>
+### Nested Schema for `acl.groups`
+
+Required:
+
+- `id` (String)
+- `role` (String) `use` can start chats in the project. `admin` can also change the project, its instructions and its access list.
+
+
+<a id="nestedatt--acl--users"></a>
+### Nested Schema for `acl.users`
+
+Required:
+
+- `id` (String)
+- `role` (String) `use` can start chats in the project. `admin` can also change the project, its instructions and its access list.
 
 ## Import
 

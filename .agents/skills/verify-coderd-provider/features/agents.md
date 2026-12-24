@@ -12,6 +12,7 @@ The `coderd_ai_provider` and `coderd_agents_*` resources configure Coder Agents:
 - `agents-settings-overwrite` lists the live settings that a first apply replaces.
 - `agents-prompt-overwrite` warns before it replaces organization instructions that Terraform does not know.
 - `agents-override-conflict` fails the plan when Coder already has a different model override.
+- `agents-project-sharing` shares the project with the organization, and fails the plan when the server cannot share projects (**experiment**).
 - `agents-prompt-organizations` keeps the instructions of two organizations apart (**Premium**).
 - `agents-destroy` removes everything, clears the model override and both prompts, resets the skill settings, and keeps the deployment-wide settings.
 
@@ -48,6 +49,7 @@ Preconditions:
 - **Settings overwrite.** Run `verify.sh tf agents state rm coderd_agents_settings.this`, then `verify.sh tf agents plan -detailed-exitcode -var retention_days=30`. Exit code 2 with `1 to add` and the warning `Overwriting existing settings`, which lists only `retention_days: 365 -> 30`. `verify.sh tf agents apply -auto-approve` adds it again without that warning.
 - **Overwrite.** Run `verify.sh tf agents state rm coderd_agents_organization_system_prompt.default`, then `verify.sh api PUT /api/v2/organizations/default/chats/config/system-prompt '{"system_prompt":"Set in the dashboard."}'`. `verify.sh tf agents plan -detailed-exitcode` exits 2 with `1 to add` and the warning `Overwriting an out-of-band value`. `verify.sh tf agents apply -auto-approve` replaces the text.
 - **Override conflict.** Run `verify.sh tf agents state rm coderd_agents_model_override.explore`, then `verify.sh tf agents plan -var explore_effort=high`. Exit code 1 and `Agents Model Override Already Exists`, with the import ID. `verify.sh tf agents apply -auto-approve` adopts the equal override.
+- **Project sharing (experiment).** Run `verify.sh tf agents apply -auto-approve -var share_project=true`. On a deployment that was started without `CODER_EXPERIMENTS=chat-project-sharing`, it exits 1 with `Project Sharing Is Off`. With the experiment, `1 changed`, and `/api/experimental/organizations/default/chats/projects/<id>/acl` lists the group `Everyone` with the role `use`. `verify.sh tf agents apply -auto-approve` prints `1 changed` and the warning `Project Stays Shared`, and leaves that list as it is.
 - **Two organizations (Premium).** Run `verify.sh tf agents apply -auto-approve -var second_organization=true`. `2 added`; `/api/v2/organizations/default/chats/config/system-prompt` and `/api/v2/organizations/second/chats/config/system-prompt` each have their own text. `verify.sh tf agents apply -auto-approve` prints `2 destroyed` and leaves the text of the default organization as it was.
 - **Destroy.** Run `verify.sh tf agents destroy -auto-approve`. `12 destroyed`; the model list and the override list are empty, `system_prompt` is `""` on both prompt routes, and `members_can_disable_skills` is `false`. The deployment-wide settings keep their values: `/api/v2/chats/config/retention-days` still returns `365`.
 
