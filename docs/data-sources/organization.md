@@ -70,7 +70,7 @@ Read-Only:
 
 - `auto_create_missing` (Boolean) Whether groups will be created if they are missing.
 - `field` (String) The claim field that specifies what groups a user should be in.
-- `mapping` (Map of List of String) A map from OIDC group name to Coder group ID.
+- `mapping` (Map of List of String) A map from OIDC group name to Coder group ID. Does not include a mapping that the Coder server gets from `CODER_OIDC_GROUP_MAPPING`.
 - `regex_filter` (String) A regular expression that filters the groups returned by the OIDC provider. Any group not matched is ignored.
 
 

@@ -144,7 +144,7 @@ This data source is only compatible with Coder version [2.13.0](https://github.c
 						Computed:            true,
 					},
 					"mapping": schema.MapAttribute{
-						MarkdownDescription: "A map from OIDC group name to Coder group ID.",
+						MarkdownDescription: "A map from OIDC group name to Coder group ID. Does not include a mapping that the Coder server gets from `CODER_OIDC_GROUP_MAPPING`.",
 						Computed:            true,
 						ElementType:         types.ListType{ElemType: UUIDType},
 					},
