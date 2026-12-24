@@ -78,53 +78,60 @@ func (r *AgentsSkillResource) Metadata(ctx context.Context, req resource.Metadat
 }
 
 func (r *AgentsSkillResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
+	attributes := agentsSkillAttributes()
+	attributes["organization_id"] = schema.StringAttribute{
+		MarkdownDescription: "Organization ID that owns the skill.",
+		CustomType:          UUIDType,
+		Required:            true,
+		PlanModifiers: []planmodifier.String{
+			stringplanmodifier.RequiresReplace(),
+		},
+	}
+	attributes["acl"] = agentsACLAttribute("skill", "Owners, organization admins and auditors")
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "~> This resource is experimental. Changes are expected, and it is not recommended for production use.\n\n" +
 			"~> **Warning**\nThis resource is only compatible with Coder version [" + agentsSkillMinVersion + "](https://github.com/coder/coder/releases/tag/v" + agentsSkillMinVersion + ") and later.\n\n" +
 			"Manages an [organization skill](https://coder.com/docs/coder-agents/extending-agents#organization-skills) for Coder Agents.",
-		Attributes: map[string]schema.Attribute{
-			"id": schema.StringAttribute{
-				MarkdownDescription: "Skill ID.",
-				CustomType:          UUIDType,
-				Computed:            true,
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-				},
+		Attributes: attributes,
+	}
+}
+
+// agentsSkillAttributes returns the attributes that every skill has, whoever
+// owns it.
+func agentsSkillAttributes() map[string]schema.Attribute {
+	return map[string]schema.Attribute{
+		"id": schema.StringAttribute{
+			MarkdownDescription: "Skill ID.",
+			CustomType:          UUIDType,
+			Computed:            true,
+			PlanModifiers: []planmodifier.String{
+				stringplanmodifier.UseStateForUnknown(),
 			},
-			"organization_id": schema.StringAttribute{
-				MarkdownDescription: "Organization ID that owns the skill.",
-				CustomType:          UUIDType,
-				Required:            true,
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
-				},
+		},
+		"name": schema.StringAttribute{
+			MarkdownDescription: "Skill name, as lowercase alphanumeric words separated by hyphens. It must match the `name` in the frontmatter of `content`.",
+			Required:            true,
+			Validators: []validator.String{
+				stringvalidator.RegexMatches(codersdk.SkillNamePattern, "must be lowercase alphanumeric words separated by hyphens"),
+				stringvalidator.LengthAtMost(codersdk.MaxSkillNameBytes),
 			},
-			"name": schema.StringAttribute{
-				MarkdownDescription: "Skill name, as lowercase alphanumeric words separated by hyphens. It must match the `name` in the frontmatter of `content`.",
-				Required:            true,
-				Validators: []validator.String{
-					stringvalidator.RegexMatches(codersdk.SkillNamePattern, "must be lowercase alphanumeric words separated by hyphens"),
-					stringvalidator.LengthAtMost(codersdk.MaxSkillNameBytes),
-				},
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
-				},
+			PlanModifiers: []planmodifier.String{
+				stringplanmodifier.RequiresReplace(),
 			},
-			"content": schema.StringAttribute{
-				MarkdownDescription: "Raw `SKILL.md` content of at most 64 KiB: YAML frontmatter with a `name` and an optional `description` of at most 4 KiB, followed by the instructions in Markdown. Set `disable-model-invocation: true` in the frontmatter to stop agents from loading the skill on their own.",
-				Required:            true,
-			},
-			"enabled": schema.BoolAttribute{
-				MarkdownDescription: "Whether the skill is turned on. Defaults to true.",
-				Optional:            true,
-				Computed:            true,
-				Default:             booldefault.StaticBool(true),
-			},
-			"model_invocable": schema.BoolAttribute{
-				MarkdownDescription: "Whether agents can load the skill on their own. Set by `disable-model-invocation` in the frontmatter of `content`.",
-				Computed:            true,
-			},
-			"acl": agentsACLAttribute("skill", "Owners, organization admins and auditors"),
+		},
+		"content": schema.StringAttribute{
+			MarkdownDescription: "Raw `SKILL.md` content of at most 64 KiB: YAML frontmatter with a `name` and an optional `description` of at most 4 KiB, followed by the instructions in Markdown. Set `disable-model-invocation: true` in the frontmatter to stop agents from loading the skill on their own.",
+			Required:            true,
+		},
+		"enabled": schema.BoolAttribute{
+			MarkdownDescription: "Whether the skill is turned on. Defaults to true.",
+			Optional:            true,
+			Computed:            true,
+			Default:             booldefault.StaticBool(true),
+		},
+		"model_invocable": schema.BoolAttribute{
+			MarkdownDescription: "Whether agents can load the skill on their own. Set by `disable-model-invocation` in the frontmatter of `content`.",
+			Computed:            true,
 		},
 	}
 }
@@ -145,8 +152,14 @@ func (r *AgentsSkillResource) Configure(ctx context.Context, req resource.Config
 }
 
 func (r *AgentsSkillResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	var config AgentsSkillResourceModel
-	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	validateAgentsSkill(ctx, req, resp)
+}
+
+// validateAgentsSkill checks content, and that it has the configured name.
+func validateAgentsSkill(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var config struct{ Name, Content types.String }
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("name"), &config.Name)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("content"), &config.Content)...)
 	if resp.Diagnostics.HasError() || config.Content.IsNull() || config.Content.IsUnknown() {
 		return
 	}
@@ -165,6 +178,11 @@ func (r *AgentsSkillResource) ModifyPlan(ctx context.Context, req resource.Modif
 		"Experimental Resource",
 		"coderd_agents_skill is experimental. Changes are expected, and it is not recommended for production use.",
 	)
+	planAgentsSkillModelInvocable(ctx, req, resp)
+}
+
+// planAgentsSkillModelInvocable derives model_invocable from content.
+func planAgentsSkillModelInvocable(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() {
 		return
 	}

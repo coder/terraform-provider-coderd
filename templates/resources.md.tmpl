@@ -1,5 +1,5 @@
 {{- $subcategory := "" -}}
-{{- if or (eq .Name "coderd_agents_default_model") (eq .Name "coderd_agents_mcp_server") (eq .Name "coderd_agents_model") (eq .Name "coderd_agents_model_override") (eq .Name "coderd_agents_organization_system_prompt") (eq .Name "coderd_agents_project") (eq .Name "coderd_agents_settings") (eq .Name "coderd_agents_skill") (eq .Name "coderd_agents_skill_settings") (eq .Name "coderd_agents_system_prompt") -}}
+{{- if or (eq .Name "coderd_agents_default_model") (eq .Name "coderd_agents_mcp_server") (eq .Name "coderd_agents_model") (eq .Name "coderd_agents_model_override") (eq .Name "coderd_agents_organization_system_prompt") (eq .Name "coderd_agents_project") (eq .Name "coderd_agents_project_skill") (eq .Name "coderd_agents_settings") (eq .Name "coderd_agents_skill") (eq .Name "coderd_agents_skill_settings") (eq .Name "coderd_agents_system_prompt") -}}
 {{- $subcategory = "Agents" -}}
 {{- else if or (eq .Name "coderd_ai_provider") (eq .Name "coderd_ai_model_price") (eq .Name "coderd_ai_group_budget") (eq .Name "coderd_ai_user_budget_override") (eq .Name "coderd_ai_gateway_key") -}}
 {{- $subcategory = "AI Governance" -}}
