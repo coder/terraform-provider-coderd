@@ -1,4 +1,3 @@
-// Requires the `oauth2` experiment.
 // Import first if DCR is already managed out of band.
 resource "coderd_oauth2_provider_settings" "dcr" {
   dynamic_client_registration_enabled = true

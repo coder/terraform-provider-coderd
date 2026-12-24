@@ -39,11 +39,10 @@ var _ resource.ResourceWithModifyPlan = &OAuth2ProviderSettingsResource{}
 // number.
 const oauth2ProviderSettingsMinVersion = "2.37.0"
 
-// oauth2ProviderSettingsExperiment is the coderd experiment gating the whole
-// `/api/v2/oauth2-provider` route, settings included. While it is unset, route
-// middleware refuses every request with a 403 before any handler runs, so the
-// setting can be neither read nor changed. It is off by default and is not
-// covered by `--experiments='*'`, so this is the state of a stock deployment.
+// oauth2ProviderSettingsExperiment is the experiment that Coder v2.37 needs for
+// the whole `/api/v2/oauth2-provider` route. Without it, that version refuses
+// every request with a 403. It is not covered by `--experiments='*'`. Coder
+// v2.38 removed the experiment and leaves the settings route open.
 const oauth2ProviderSettingsExperiment = "oauth2"
 
 // oauth2ProviderSettingsDefaultDCR is the deployment default for
@@ -92,8 +91,7 @@ value cannot be returned to a "never configured" state.
 ~> **Warning**
 This resource is only compatible with Coder version [` + oauth2ProviderSettingsMinVersion + `](https://github.com/coder/coder/releases/tag/v` + oauth2ProviderSettingsMinVersion + `) and later.
 
-~> **Warning**
-Requires the ` + "`" + oauth2ProviderSettingsExperiment + "`" + ` experiment (` + "`CODER_EXPERIMENTS=" + oauth2ProviderSettingsExperiment + "`" + ` or ` + "`--experiments=" + oauth2ProviderSettingsExperiment + "`" + `); ` + "`*`" + ` does not enable it. Without it, ` + "`/api/v2/oauth2-provider/settings`" + ` returns ` + "`403`" + ` (development builds bypass this check).
+Coder v2.37 also needs the ` + "`" + oauth2ProviderSettingsExperiment + "`" + ` experiment (` + "`CODER_EXPERIMENTS=" + oauth2ProviderSettingsExperiment + "`" + `); ` + "`*`" + ` does not enable it. From v2.38 on, the setting takes effect while the OAuth2 provider is on (` + "`CODER_OAUTH2_PROVIDER_ENABLE=true`" + `).
 `,
 		Attributes: map[string]schema.Attribute{
 			"dynamic_client_registration_enabled": schema.BoolAttribute{
