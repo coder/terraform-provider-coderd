@@ -280,6 +280,7 @@ func (p *CoderdProvider) Resources(ctx context.Context) []func() resource.Resour
 		NewAgentsMCPServerResource,
 		NewAgentsModelResource,
 		NewAgentsModelOverrideResource,
+		NewAgentsProjectResource,
 		NewAgentsSkillResource,
 		NewAgentsSkillSettingsResource,
 		NewAgentsSettingsResource,

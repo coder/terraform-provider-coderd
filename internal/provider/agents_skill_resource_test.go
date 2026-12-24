@@ -552,11 +552,11 @@ func TestAccAgentsSkillResourceTokenCannotShare(t *testing.T) {
 		t.Skip("deployment does not support organization skills")
 	}
 
-	const email, password = "skill-editor@coder.com", "SomeSecurePassword!"
+	const email = "skill-editor@coder.com"
 	editor, err := client.CreateUserWithOrgs(ctx, codersdk.CreateUserRequestWithOrgs{
 		Email:           email,
 		Username:        "skill-editor",
-		Password:        password,
+		Password:        accUserPassword,
 		UserLoginType:   codersdk.LoginTypePassword,
 		OrganizationIDs: []uuid.UUID{org.ID},
 	})
@@ -571,7 +571,7 @@ func TestAccAgentsSkillResourceTokenCannotShare(t *testing.T) {
 	require.NoError(t, err, "create a role that cannot share skills")
 	_, err = client.UpdateOrganizationMemberRoles(ctx, org.ID, editor.ID.String(), codersdk.UpdateRoles{Roles: []string{role.Name}})
 	require.NoError(t, err, "give the member the role")
-	editorToken := accSessionToken(ctx, t, client, email, password)
+	editorToken := accSessionToken(ctx, t, client, email)
 
 	config := func(token, content, extra string) string {
 		return testAgentsSkillConfig(client.URL.String(), token, org.ID.String(), "deploy", content, extra)

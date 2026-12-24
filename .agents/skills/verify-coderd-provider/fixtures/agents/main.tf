@@ -36,6 +36,11 @@ variable "explore_effort" {
   default = "low"
 }
 
+variable "project_name" {
+  type    = string
+  default = "Billing service"
+}
+
 variable "retention_days" {
   type    = number
   default = 365
@@ -134,6 +139,16 @@ resource "coderd_agents_mcp_server" "search" {
   slug            = "internal-search"
   url             = "https://mcp.example.com/v1"
   enabled         = true
+}
+
+resource "coderd_agents_project" "billing" {
+  organization_id = data.coderd_organization.default.id
+  name            = var.project_name
+  description     = "Work on the billing service and its API."
+  icon            = "/emojis/1f680.png"
+  instructions    = <<-EOT
+    Run `make test` before you open a pull request.
+  EOT
 }
 
 resource "coderd_agents_skill_settings" "default" {
