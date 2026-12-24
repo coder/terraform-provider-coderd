@@ -290,6 +290,7 @@ func (p *CoderdProvider) Resources(ctx context.Context) []func() resource.Resour
 		NewOAuth2ProviderAppResource,
 		NewOAuth2ProviderAppSecretResource,
 		NewExperimentRuleResource,
+		NewNotificationTemplateMethodResource,
 	}
 }
 
