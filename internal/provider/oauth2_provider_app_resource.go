@@ -126,8 +126,10 @@ func (r *OAuth2ProviderAppResource) Configure(ctx context.Context, req resource.
 	r.CoderdProviderData = data
 }
 
-// ModifyPlan refuses new scopes that Coder does not have. Coder stores them
-// without an error, and then users cannot authorize the application.
+// ModifyPlan refuses new scopes that Coder does not list. Coder stores an
+// unknown scope without an error, and then users cannot authorize the
+// application. It stores an old name such as `all` as `coder:all`, which would
+// not match the plan.
 func (r *OAuth2ProviderAppResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	// Both are null if the plan or the state is null, as on a destroy.
 	var planned, stored types.Set
@@ -150,7 +152,7 @@ func (r *OAuth2ProviderAppResource) ModifyPlan(ctx context.Context, req resource
 	for _, name := range names {
 		if !name.IsUnknown() && !slices.Contains(available, codersdk.APIKeyScope(name.ValueString())) {
 			resp.Diagnostics.AddAttributeError(path.Root("scopes").AtSetValue(name), "Unknown Scope", fmt.Sprintf(
-				"This Coder deployment does not have the scope %q. Users could not authorize the application with it.", name.ValueString()))
+				"This Coder deployment does not list the scope %q. Use a full name from `GET /api/v2/auth/scopes`, for example `coder:all` and not `all`.", name.ValueString()))
 		}
 	}
 }

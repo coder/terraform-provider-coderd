@@ -443,7 +443,7 @@ resource "terraform_data" "unknown" {
 			{
 				Config:      config(`["https://a.example.com"]`, "["+unknown+`, "coder:all", "wrong"]`),
 				PlanOnly:    true,
-				ExpectError: regexp.MustCompile(`(?s)does not have the scope\s+"wrong"`),
+				ExpectError: regexp.MustCompile(`(?s)does not list the scope\s+"wrong"`),
 			},
 		},
 	})
