@@ -14,8 +14,7 @@ description: |-
   -> Omit this resource to leave DCR unmanaged. Only one Terraform configuration should own it.
   ~> Warning
   This resource is only compatible with Coder version 2.37.0 https://github.com/coder/coder/releases/tag/v2.37.0 and later.
-  ~> Warning
-  Requires the oauth2 experiment (CODER_EXPERIMENTS=oauth2 or --experiments=oauth2); * does not enable it. Without it, /api/v2/oauth2-provider/settings returns 403 (development builds bypass this check).
+  Coder v2.37 also needs the oauth2 experiment (CODER_EXPERIMENTS=oauth2); * does not enable it. From v2.38 on, the setting takes effect while the OAuth2 provider is on (CODER_OAUTH2_PROVIDER_ENABLE=true).
 ---
 
 # coderd_oauth2_provider_settings (Resource)
@@ -37,13 +36,11 @@ value cannot be returned to a "never configured" state.
 ~> **Warning**
 This resource is only compatible with Coder version [2.37.0](https://github.com/coder/coder/releases/tag/v2.37.0) and later.
 
-~> **Warning**
-Requires the `oauth2` experiment (`CODER_EXPERIMENTS=oauth2` or `--experiments=oauth2`); `*` does not enable it. Without it, `/api/v2/oauth2-provider/settings` returns `403` (development builds bypass this check).
+Coder v2.37 also needs the `oauth2` experiment (`CODER_EXPERIMENTS=oauth2`); `*` does not enable it. From v2.38 on, the setting takes effect while the OAuth2 provider is on (`CODER_OAUTH2_PROVIDER_ENABLE=true`).
 
 ## Example Usage
 
 ```terraform
-// Requires the `oauth2` experiment.
 // Import first if DCR is already managed out of band.
 resource "coderd_oauth2_provider_settings" "dcr" {
   dynamic_client_registration_enabled = true
