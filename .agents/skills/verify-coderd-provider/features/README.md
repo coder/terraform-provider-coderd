@@ -35,4 +35,4 @@ Each file has an H1, one paragraph on the behavior, then exactly four H2s: `Sub-
 
 ## Not mapped yet
 
-`coderd_license`, `coderd_appearance`, `coderd_organization_role`, `coderd_workspace_proxy`, `coderd_provisioner_key`, `coderd_organization_sync_settings`, `coderd_organization_group_sync`, `coderd_ai_model_price`, `coderd_ai_group_budget`, `coderd_ai_user_budget_override`, `coderd_oauth2_provider_settings` (needs `CODER_EXPERIMENTS=oauth2`), `coderd_experiment_rule`. Drive them with a config of your own and the proof steps in [SKILL.md](../SKILL.md#drive), then add a file here.
+`coderd_license`, `coderd_appearance`, `coderd_organization_role`, `coderd_workspace_proxy`, `coderd_provisioner_key`, `coderd_organization_sync_settings`, `coderd_organization_group_sync`, `coderd_ai_model_price`, `coderd_ai_group_budget`, `coderd_ai_user_budget_override`, `coderd_ai_gateway_key`, `coderd_oauth2_provider_settings` (needs `CODER_EXPERIMENTS=oauth2`), `coderd_experiment_rule`. Drive them with a config of your own and the proof steps in [SKILL.md](../SKILL.md#drive), then add a file here.
