@@ -24,11 +24,12 @@ const (
 // Using the pattern from
 // https://dave.cheney.net/2014/10/17/functional-options-for-friendly-apis
 type coderOptions struct {
-	useLicense       bool
-	enableRateLimits bool
-	image            string
-	version          string
-	experiments      string
+	useLicense           bool
+	enableRateLimits     bool
+	enableOAuth2Provider bool
+	image                string
+	version              string
+	experiments          string
 }
 
 func UseLicense(opts *coderOptions) {
@@ -52,6 +53,10 @@ func CoderExperiments(experiments string) func(opts *coderOptions) {
 
 func EnableRateLimits(opts *coderOptions) {
 	opts.enableRateLimits = true
+}
+
+func EnableOAuth2Provider(opts *coderOptions) {
+	opts.enableOAuth2Provider = true
 }
 
 func StartCoder(ctx context.Context, t *testing.T, name string, options ...func(*coderOptions)) *codersdk.Client {
@@ -100,6 +105,9 @@ func StartCoder(ctx context.Context, t *testing.T, name string, options ...func(
 	}
 	if !opts.enableRateLimits {
 		env["CODER_DANGEROUS_DISABLE_RATE_LIMITS"] = "true"
+	}
+	if opts.enableOAuth2Provider {
+		env["CODER_OAUTH2_PROVIDER_ENABLE"] = "true"
 	}
 	if opts.experiments != "" {
 		env["CODER_EXPERIMENTS"] = opts.experiments

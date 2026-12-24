@@ -26,7 +26,8 @@ Usage: verify.sh <command>
 Environment:
   CODERD_VERIFY_RUN         run to use; needed only when this checkout has several live runs
   CODERD_VERIFY_ROOT        where runs live (default: $TMPDIR/coderd-verify)
-  CODER_IMAGE, CODER_VERSION, CODER_EXPERIMENTS, CODER_ENTERPRISE_LICENSE
+  CODER_IMAGE, CODER_VERSION, CODER_EXPERIMENTS, CODER_OAUTH2_PROVIDER_ENABLE,
+  CODER_ENTERPRISE_LICENSE
                             read by `up`, same meaning as in integration/
 USAGE
 }
@@ -143,6 +144,7 @@ TFRC
     -e CODER_TELEMETRY_ENABLE=false \
     -e CODER_DANGEROUS_DISABLE_RATE_LIMITS=true \
     -e CODER_EXPERIMENTS="${CODER_EXPERIMENTS:-}" \
+    -e CODER_OAUTH2_PROVIDER_ENABLE="${CODER_OAUTH2_PROVIDER_ENABLE:-false}" \
     -e CODER_PG_CONNECTION_URL='postgres://postgres:postgres@postgres:5432/postgres?sslmode=disable' \
     "$image" >/dev/null
   port=$(docker port "coderd-verify-$RUN_ID-coder" 3000/tcp)
