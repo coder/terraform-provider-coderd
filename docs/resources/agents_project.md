@@ -90,7 +90,7 @@ resource "coderd_agents_project" "example" {
 - `icon` (String) URL or path of the icon, for example `/emojis/1f680.png`.
 - `instructions` (String) Text that Coder adds to the system prompt of every chat in the project, at most 128 KiB unless the deployment changes `CODER_CHAT_MAX_PROMPT_BYTES`.
 - `limit_templates` (Boolean) Whether chats in the project can use only the templates in `template_ids`. If that is empty, they can use none. Defaults to false. Requires a Coder deployment running v2.40.0 or later.
-- `template_ids` (Set of String) IDs of the templates that are attached to the project. Each template must belong to the project's organization, allow agents and not be deprecated. Requires a Coder deployment running v2.40.0 or later.
+- `template_ids` (Set of String) IDs of the templates that are attached to the project. Each template must belong to the project's organization, allow agents and not be deprecated. If omitted, the project has no templates, and Terraform detaches those attached in the dashboard. Requires a Coder deployment running v2.40.0 or later.
 
 ### Read-Only
 

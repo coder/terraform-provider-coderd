@@ -41,6 +41,11 @@ variable "project_name" {
   default = "Billing service"
 }
 
+variable "project_skill_label" {
+  type    = string
+  default = "Security review"
+}
+
 variable "retention_days" {
   type    = number
   default = 365
@@ -178,6 +183,22 @@ resource "coderd_template" "billing" {
   count    = var.project_template ? 1 : 0
   name     = "verify-billing"
   versions = [{ directory = "./template", active = true }]
+}
+
+resource "coderd_agents_project_skill" "security_review" {
+  organization_id = data.coderd_organization.default.id
+  project_id      = coderd_agents_project.billing.id
+  name            = "security-review"
+  action          = true
+  display_name    = var.project_skill_label
+  content         = <<-EOT
+    ---
+    name: security-review
+    description: Reviews a change for security problems.
+    ---
+
+    Check how the change handles input that a user controls.
+  EOT
 }
 
 resource "coderd_agents_skill_settings" "default" {

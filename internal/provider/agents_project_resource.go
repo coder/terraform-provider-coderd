@@ -190,7 +190,7 @@ func (r *AgentsProjectResource) Schema(ctx context.Context, req resource.SchemaR
 				Default:             booldefault.StaticBool(false),
 			},
 			"template_ids": schema.SetAttribute{
-				MarkdownDescription: "IDs of the templates that are attached to the project. Each template must belong to the project's organization, allow agents and not be deprecated." + needsTemplates,
+				MarkdownDescription: "IDs of the templates that are attached to the project. Each template must belong to the project's organization, allow agents and not be deprecated. If omitted, the project has no templates, and Terraform detaches those attached in the dashboard." + needsTemplates,
 				ElementType:         UUIDType,
 				Optional:            true,
 				Computed:            true,
@@ -397,7 +397,7 @@ func (r *AgentsProjectResource) Read(ctx context.Context, req resource.ReadReque
 		return
 	}
 
-	project, err := r.findProject(ctx, state)
+	project, err := findProject(ctx, r.data.Client, state.OrganizationID.ValueUUID(), state.ID.ValueUUID(), state.OwnerID.ValueUUID())
 	if err != nil {
 		resp.Diagnostics.Append(agentsProjectDiag("read project "+state.ID.ValueString(), err)...)
 		return
@@ -467,7 +467,7 @@ func (r *AgentsProjectResource) Delete(ctx context.Context, req resource.DeleteR
 	tflog.Info(ctx, "deleting Agents project", map[string]any{"id": state.ID.ValueString()})
 	err := r.experimentalClient().DeleteChatProject(ctx, state.OrganizationID.ValueUUID(), state.ID.ValueUUID())
 	if isHTTPNotFound(err) {
-		if project, findErr := r.findProject(ctx, state); project == nil && findErr == nil {
+		if project, findErr := findProject(ctx, r.data.Client, state.OrganizationID.ValueUUID(), state.ID.ValueUUID(), state.OwnerID.ValueUUID()); project == nil && findErr == nil {
 			return
 		}
 	}
@@ -494,20 +494,20 @@ func (r *AgentsProjectResource) ImportState(ctx context.Context, req resource.Im
 
 // findProject returns nil only if Coder no longer has the project. Coder also
 // answers 404 for a project that the token cannot read, so a 404 is proof only
-// if the token can read the projects of that owner.
-func (r *AgentsProjectResource) findProject(ctx context.Context, state AgentsProjectResourceModel) (*codersdk.ChatProject, error) {
-	project, err := r.experimentalClient().GetChatProject(ctx, state.OrganizationID.ValueUUID(), state.ID.ValueUUID())
+// if the token can read the projects of that owner. Without an owner, as during
+// an import, a 404 is always an error.
+func findProject(ctx context.Context, client *codersdk.Client, organizationID, projectID, ownerID uuid.UUID) (*codersdk.ChatProject, error) {
+	project, err := codersdk.NewExperimentalClient(client).GetChatProject(ctx, organizationID, projectID)
 	if err == nil {
 		return &project, nil
 	}
-	// The owner is unknown during an import.
-	if isHTTPNotFound(err) && !state.OwnerID.IsNull() {
-		can, checkErr := r.data.Client.AuthCheck(ctx, codersdk.AuthorizationRequest{Checks: map[string]codersdk.AuthorizationCheck{
+	if isHTTPNotFound(err) && ownerID != uuid.Nil {
+		can, checkErr := client.AuthCheck(ctx, codersdk.AuthorizationRequest{Checks: map[string]codersdk.AuthorizationCheck{
 			"read": {
 				Object: codersdk.AuthorizationObject{
 					ResourceType:   codersdk.ResourceChatProject,
-					OwnerID:        state.OwnerID.ValueUUID().String(),
-					OrganizationID: state.OrganizationID.ValueUUID().String(),
+					OwnerID:        ownerID.String(),
+					OrganizationID: organizationID.String(),
 				},
 				Action: codersdk.ActionRead,
 			},
