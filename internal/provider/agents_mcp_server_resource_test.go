@@ -732,7 +732,7 @@ func TestAccAgentsMCPServerResourceACL(t *testing.T) {
 	member, err := client.CreateUserWithOrgs(ctx, codersdk.CreateUserRequestWithOrgs{
 		Email:           "mcp-acl@coder.com",
 		Username:        "mcp-acl",
-		Password:        "SomeSecurePassword!",
+		Password:        accUserPassword,
 		UserLoginType:   codersdk.LoginTypePassword,
 		OrganizationIDs: []uuid.UUID{org.ID},
 	})
@@ -740,7 +740,7 @@ func TestAccAgentsMCPServerResourceACL(t *testing.T) {
 	// An Auditor on the access list can read the server, but not the list.
 	_, err = client.UpdateUserRoles(ctx, member.ID.String(), codersdk.UpdateRoles{Roles: []string{codersdk.RoleAuditor}})
 	require.NoError(t, err, "make the member an Auditor")
-	memberToken := accSessionToken(ctx, t, client, "mcp-acl@coder.com", "SomeSecurePassword!")
+	memberToken := accSessionToken(ctx, t, client, "mcp-acl@coder.com")
 
 	const addr = "coderd_agents_mcp_server.test"
 	base := testAccAgentsMCPServerResourceConfig{

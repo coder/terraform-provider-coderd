@@ -171,9 +171,12 @@ func checkAgentsACL(addr string, users, groups []uuid.UUID, stored func() (users
 	return resource.ComposeAggregateTestCheckFunc(checks...)
 }
 
-func accSessionToken(ctx context.Context, t *testing.T, client *codersdk.Client, email, password string) string {
+// accUserPassword is the password of the users that log in with accSessionToken.
+const accUserPassword = "SomeSecurePassword!"
+
+func accSessionToken(ctx context.Context, t *testing.T, client *codersdk.Client, email string) string {
 	t.Helper()
-	resp, err := codersdk.New(client.URL).LoginWithPassword(ctx, codersdk.LoginWithPasswordRequest{Email: email, Password: password})
+	resp, err := codersdk.New(client.URL).LoginWithPassword(ctx, codersdk.LoginWithPasswordRequest{Email: email, Password: accUserPassword})
 	require.NoError(t, err, "log in as %s", email)
 	return resp.SessionToken
 }

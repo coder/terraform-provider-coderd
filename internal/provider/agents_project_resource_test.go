@@ -58,16 +58,16 @@ func TestAccAgentsProjectResource(t *testing.T) {
 	}
 	org := accDefaultOrganization(ctx, t, client)
 
-	const email, password = "project-owner@coder.com", "SomeSecurePassword!"
+	const email = "project-owner@coder.com"
 	member, err := client.CreateUserWithOrgs(ctx, codersdk.CreateUserRequestWithOrgs{
 		Email:           email,
 		Username:        "project-owner",
-		Password:        password,
+		Password:        accUserPassword,
 		UserLoginType:   codersdk.LoginTypePassword,
 		OrganizationIDs: []uuid.UUID{org.ID},
 	})
 	require.NoError(t, err, "create an organization member")
-	memberToken := accSessionToken(ctx, t, client, email, password)
+	memberToken := accSessionToken(ctx, t, client, email)
 
 	// A normal member manages the project, so the lookup of a deleted project
 	// works only if it asks about projects of this owner.

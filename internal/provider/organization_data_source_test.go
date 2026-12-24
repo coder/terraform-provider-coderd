@@ -114,18 +114,17 @@ func TestAccOrganizationDataSourceSyncSettings(t *testing.T) {
 		}
 	}
 	userToken := func(username string, orgRoles ...string) string {
-		const password = "SomeSecurePassword!"
 		user, err := client.CreateUserWithOrgs(ctx, codersdk.CreateUserRequestWithOrgs{
 			Email:           username + "@coder.com",
 			Username:        username,
-			Password:        password,
+			Password:        accUserPassword,
 			UserLoginType:   codersdk.LoginTypePassword,
 			OrganizationIDs: []uuid.UUID{orgID},
 		})
 		require.NoError(t, err, "create %s", username)
 		_, err = client.UpdateOrganizationMemberRoles(ctx, orgID, username, codersdk.UpdateRoles{Roles: orgRoles})
 		require.NoError(t, err, "set the organization roles of %s", username)
-		return accSessionToken(ctx, t, client, user.Email, password)
+		return accSessionToken(ctx, t, client, user.Email)
 	}
 	groupSync := knownvalue.ObjectExact(map[string]knownvalue.Check{
 		"field":               knownvalue.StringExact("groups"),
