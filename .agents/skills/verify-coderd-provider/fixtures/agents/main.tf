@@ -52,6 +52,11 @@ variable "share_project" {
   default = false
 }
 
+variable "project_template" {
+  type    = bool
+  default = false
+}
+
 # Needs a Premium license.
 variable "second_organization" {
   type    = bool
@@ -160,6 +165,19 @@ resource "coderd_agents_project" "billing" {
     users  = []
     groups = [{ id = data.coderd_organization.default.id, role = "use" }]
   } : null
+
+  limit_templates = var.project_template
+  template_ids    = coderd_template.billing[*].id
+  default_template = var.project_template ? {
+    template_id = coderd_template.billing[0].id
+    parameters  = { region = "eu" }
+  } : null
+}
+
+resource "coderd_template" "billing" {
+  count    = var.project_template ? 1 : 0
+  name     = "verify-billing"
+  versions = [{ directory = "./template", active = true }]
 }
 
 resource "coderd_agents_skill_settings" "default" {

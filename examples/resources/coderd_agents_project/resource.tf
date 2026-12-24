@@ -11,6 +11,14 @@ resource "coderd_group" "billing" {
   name            = "billing"
 }
 
+resource "coderd_template" "billing" {
+  name = "billing"
+  versions = [{
+    directory = "./billing-template"
+    active    = true
+  }]
+}
+
 resource "coderd_agents_project" "example" {
   organization_id = data.coderd_organization.default.id
   name            = "Billing service"
@@ -24,5 +32,12 @@ resource "coderd_agents_project" "example" {
   acl = {
     users  = [{ id = data.coderd_user.lead.id, role = "admin" }]
     groups = [{ id = coderd_group.billing.id, role = "use" }]
+  }
+
+  limit_templates = true
+  template_ids    = [coderd_template.billing.id]
+  default_template = {
+    template_id = coderd_template.billing.id
+    parameters  = { region = "eu" }
   }
 }
