@@ -28,6 +28,7 @@ Options, as environment variables of `up`:
 - `CODER_VERSION=v2.38.13` runs an older Coder, for a `<name>MinVersion` check. The default is `latest`; doctor prints the version you got.
 - `CODER_ENTERPRISE_LICENSE` is installed if it is set. Without it, licensed features are off. An Enterprise license leaves organizations, custom roles and service accounts off.
 - `CODER_EXPERIMENTS=oauth2` enables experiments.
+- `CODER_OAUTH2_PROVIDER_ENABLE=true` turns on the OAuth2 provider, which the OAuth2 app routes need (Coder v2.38 or later).
 - `CODERD_VERIFY_ROOT` moves the run directories out of `$TMPDIR/coderd-verify`. Set it for every command, not only for `up`.
 
 Runs do not share ports, containers, networks, state or the provider binary, so several can be live at once. When this checkout has more than one live run, name the one you mean: `CODERD_VERIFY_RUN=<id> verify.sh ...`. Do not drive a run that another agent started.
