@@ -42,6 +42,14 @@ resource "coderd_group" "billing" {
   name            = "billing"
 }
 
+resource "coderd_template" "billing" {
+  name = "billing"
+  versions = [{
+    directory = "./billing-template"
+    active    = true
+  }]
+}
+
 resource "coderd_agents_project" "example" {
   organization_id = data.coderd_organization.default.id
   name            = "Billing service"
@@ -56,6 +64,13 @@ resource "coderd_agents_project" "example" {
     users  = [{ id = data.coderd_user.lead.id, role = "admin" }]
     groups = [{ id = coderd_group.billing.id, role = "use" }]
   }
+
+  limit_templates = true
+  template_ids    = [coderd_template.billing.id]
+  default_template = {
+    template_id = coderd_template.billing.id
+    parameters  = { region = "eu" }
+  }
 }
 ```
 
@@ -69,10 +84,13 @@ resource "coderd_agents_project" "example" {
 
 ### Optional
 
-- `acl` (Attributes) Users and groups that the project is shared with. The owner always has access. If null, ACL policies will not be added, removed, or read by Terraform, so a project stays shared when you remove `acl`. To stop sharing, set `users` and `groups` to `[]`. Requires the `chat-project-sharing` experiment on the Coder server. (see [below for nested schema](#nestedatt--acl))
+- `acl` (Attributes) Users and groups that the project is shared with. The owner always has access. If null, ACL policies will not be added, removed, or read by Terraform, so a project stays shared when you remove `acl`. To stop sharing, set `users` and `groups` to `[]`. A token cannot change the role of its own user. Requires the `chat-project-sharing` experiment on the Coder server. (see [below for nested schema](#nestedatt--acl))
+- `default_template` (Attributes) Template that chats in the project use by default. It must be one of `template_ids`. Requires a Coder deployment running v2.40.0 or later. (see [below for nested schema](#nestedatt--default_template))
 - `description` (String) Project description, at most 1024 characters.
 - `icon` (String) URL or path of the icon, for example `/emojis/1f680.png`.
 - `instructions` (String) Text that Coder adds to the system prompt of every chat in the project, at most 128 KiB unless the deployment changes `CODER_CHAT_MAX_PROMPT_BYTES`.
+- `limit_templates` (Boolean) Whether chats in the project can use only the templates in `template_ids`. If that is empty, they can use none. Defaults to false. Requires a Coder deployment running v2.40.0 or later.
+- `template_ids` (Set of String) IDs of the templates that are attached to the project. Each template must belong to the project's organization, allow agents and not be deprecated. Requires a Coder deployment running v2.40.0 or later.
 
 ### Read-Only
 
@@ -103,6 +121,20 @@ Required:
 
 - `id` (String)
 - `role` (String) `use` can start chats in the project. `admin` can also change the project, its instructions and its access list.
+
+
+
+<a id="nestedatt--default_template"></a>
+### Nested Schema for `default_template`
+
+Required:
+
+- `template_id` (String)
+
+Optional:
+
+- `parameters` (Map of String) Parameter values, by parameter name. A chat can choose other values.
+- `preset_id` (String) ID of a preset of the template's active version. Conflicts with `parameters`.
 
 ## Import
 

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -57,6 +58,10 @@ func testAgentsProjectACLConfig(users, groups string) string {
 
 func testAgentsProjectACLEntry(id, role string) string {
 	return fmt.Sprintf("{ id = %q, role = %q },", id, role)
+}
+
+func testAgentsProjectTemplatesConfig(ids, defaultTemplate string) string {
+	return fmt.Sprintf("\n  template_ids = [%s]\n  default_template = %s", ids, defaultTemplate)
 }
 
 func startCoderWithProjects(ctx context.Context, t *testing.T, name, experiments string) *codersdk.Client {
@@ -344,6 +349,158 @@ func TestAccAgentsProjectResource(t *testing.T) {
 		})
 	})
 
+	t.Run("Templates", func(t *testing.T) {
+		buildInfo, err := client.BuildInfo(ctx)
+		require.NoError(t, err)
+		if semver.Compare(buildInfo.CanonicalVersion(), "v"+agentsProjectTemplatesMinVersion) < 0 {
+			t.Skipf("templates in a project require Coder %s or later", agentsProjectTemplatesMinVersion)
+		}
+
+		directory := t.TempDir()
+		require.NoError(t, os.WriteFile(path.Join(directory, "main.tf"), []byte(`
+terraform {
+  required_providers {
+    coder = {
+      source = "coder/coder"
+    }
+  }
+}
+
+data "coder_parameter" "region" {
+  name    = "region"
+  default = "eu"
+}
+
+data "coder_workspace_preset" "us" {
+  name       = "US"
+  parameters = { region = "us" }
+}
+`), 0o600))
+		create := func(name string) (templateID, presetID uuid.UUID) {
+			version, _, err := newVersion(ctx, client, newVersionRequest{
+				OrganizationID: org.ID,
+				Version:        &TemplateVersion{Directory: types.StringValue(directory)},
+			})
+			require.NoError(t, err, "create a template version")
+			template, err := client.CreateTemplate(ctx, org.ID, codersdk.CreateTemplateRequest{Name: name, VersionID: version.ID})
+			require.NoError(t, err, "create a template")
+			presets, err := client.TemplateVersionPresets(ctx, version.ID)
+			require.NoError(t, err)
+			require.Len(t, presets, 1)
+			return template.ID, presets[0].ID
+		}
+		first, _ := create("first")
+		second, _ := create("second")
+		third, thirdPreset := create("third")
+
+		exp := codersdk.NewExperimentalClient(client)
+		config := func(attributes string) string {
+			return testAgentsProjectConfig(client.URL.String(), client.SessionToken(), org.ID.String(), "  name = \"Templates\""+attributes)
+		}
+		templates := testAgentsProjectTemplatesConfig
+		limitedTo := func(ids, defaultTemplate string) string {
+			return config("\n  limit_templates = true" + templates(ids, defaultTemplate))
+		}
+		inUS := func(id string) string {
+			return fmt.Sprintf(`{ template_id = %q, parameters = { region = "us" } }`, id)
+		}
+		firstInUS := inUS(first.String())
+		var steps []resource.TestStep
+		for _, refused := range []struct{ attributes, wantError string }{
+			{templates(fmt.Sprintf("%q", second), firstInUS), "Default Template Is Not Attached"},
+			{"\n  default_template = " + firstInUS, "Default Template Is Not Attached"},
+			{
+				templates(fmt.Sprintf("%q", third), fmt.Sprintf(`{ template_id = %q, preset_id = %q, parameters = { region = "us" } }`, third, thirdPreset)),
+				"Invalid Attribute Combination",
+			},
+		} {
+			steps = append(steps, resource.TestStep{Config: config(refused.attributes), PlanOnly: true, ExpectError: regexp.MustCompile(refused.wantError)})
+		}
+		for _, unknown := range []string{
+			templates(fmt.Sprintf("%q, terraform_data.unknown.id", second), firstInUS),
+			templates(fmt.Sprintf("%q", second), "{ template_id = terraform_data.unknown.id }"),
+			templates(fmt.Sprintf("%q", second), `terraform_data.unknown.id == "" ? null : `+firstInUS),
+		} {
+			steps = append(steps, resource.TestStep{
+				Config:             `resource "terraform_data" "unknown" {}` + config(unknown),
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+			})
+		}
+
+		var projectID uuid.UUID
+		check := func(limit bool, defaultTemplate *codersdk.ChatProjectDefaultTemplate, templateIDs ...uuid.UUID) resource.TestCheckFunc {
+			return func(s *terraform.State) error {
+				projectID = uuid.MustParse(s.RootModule().Resources[agentsProjectResourceAddr].Primary.ID)
+				project, err := exp.GetChatProject(ctx, org.ID, projectID)
+				if err != nil {
+					return err
+				}
+				var got []uuid.UUID
+				for _, template := range project.Templates {
+					got = append(got, template.ID)
+				}
+				if project.LimitTemplates != limit || !agentsACLIDSet(got).Equal(agentsACLIDSet(templateIDs)) || !reflect.DeepEqual(project.DefaultTemplate, defaultTemplate) {
+					return fmt.Errorf("Coder has the project %+v, want the limit %t, the templates %v and the default %+v", project, limit, templateIDs, defaultTemplate)
+				}
+				return nil
+			}
+		}
+		expectUpdate := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+			plancheck.ExpectResourceAction(agentsProjectResourceAddr, plancheck.ResourceActionUpdate),
+		}}
+		us := map[string]string{"region": "us"}
+		secondAndThird := fmt.Sprintf("%q, %q", second, third)
+		withPreset := limitedTo(secondAndThird, fmt.Sprintf("{ template_id = %q, preset_id = %q }", third, thirdPreset))
+
+		resource.Test(t, resource.TestCase{
+			IsUnitTest:               true,
+			PreCheck:                 func() { testAccPreCheck(t) },
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: append(steps,
+				resource.TestStep{
+					// Coder returns IDs in lower case.
+					Config: limitedTo(strings.ToUpper(fmt.Sprintf("%q, %q", first, second)), inUS(strings.ToUpper(first.String()))),
+					Check:  check(true, &codersdk.ChatProjectDefaultTemplate{TemplateID: first, Parameters: us}, first, second),
+				},
+				resource.TestStep{
+					Config:           limitedTo(secondAndThird, inUS(third.String())),
+					ConfigPlanChecks: expectUpdate,
+					Check:            check(true, &codersdk.ChatProjectDefaultTemplate{TemplateID: third, Parameters: us}, second, third),
+				},
+				resource.TestStep{
+					Config:           limitedTo(secondAndThird, "null"),
+					ConfigPlanChecks: expectUpdate,
+					Check:            check(true, nil, second, third),
+				},
+				resource.TestStep{
+					Config:           withPreset,
+					ConfigPlanChecks: expectUpdate,
+					Check:            check(true, &codersdk.ChatProjectDefaultTemplate{TemplateID: third, PresetID: &thirdPreset}, second, third),
+				},
+				resource.TestStep{
+					ResourceName:        agentsProjectResourceAddr,
+					ImportState:         true,
+					ImportStateVerify:   true,
+					ImportStateIdPrefix: org.Name + "/",
+				},
+				resource.TestStep{
+					PreConfig: func() {
+						require.NoError(t, exp.AttachChatProjectTemplate(ctx, org.ID, projectID, first), "attach a template outside Terraform")
+					},
+					Config:           withPreset,
+					ConfigPlanChecks: expectUpdate,
+					Check:            check(true, &codersdk.ChatProjectDefaultTemplate{TemplateID: third, PresetID: &thirdPreset}, second, third),
+				},
+				resource.TestStep{
+					Config:           config(""),
+					ConfigPlanChecks: expectUpdate,
+					Check:            check(false, nil),
+				},
+			),
+		})
+	})
+
 	// The plan must fail exactly when Coder refuses a value, or stores another
 	// name or icon than it was sent.
 	t.Run("Rules", func(t *testing.T) {
@@ -489,7 +646,7 @@ func TestAccAgentsProjectResourceSharingIsOff(t *testing.T) {
 	})
 }
 
-func TestAgentsProjectResourceACL(t *testing.T) {
+func TestAgentsProjectResource(t *testing.T) {
 	t.Parallel()
 
 	const refusal = "Chat sharing is disabled for this deployment."
@@ -498,6 +655,10 @@ func TestAgentsProjectResourceACL(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if path.Base(r.URL.Path) == "acl" {
 			writeJSON(w, http.StatusForbidden, codersdk.Response{Message: refusal})
+			return
+		}
+		if path.Base(path.Dir(r.URL.Path)) == "projects" {
+			writeJSON(w, http.StatusOK, codersdk.ChatProject{HiddenTemplateCount: 2})
 			return
 		}
 		mock.Config.Handler.ServeHTTP(w, r)
@@ -523,20 +684,27 @@ func TestAgentsProjectResourceACL(t *testing.T) {
 			OwnerID:        UUIDValue(owner),
 			Name:           types.StringValue("a"),
 			ACL:            acl,
+			// As in the state of an import.
+			TemplateIDs:     types.SetNull(UUIDType),
+			DefaultTemplate: types.ObjectNull(agentsProjectDefaultTemplateAttrTypes),
 		}
 	}
 	empty := tftypes.NewValue(schemaResp.Schema.Type().TerraformType(t.Context()), nil)
 	state := tfsdk.State{Schema: schemaResp.Schema, Raw: empty}
 	require.Empty(t, state.Set(t.Context(), model(uuid.New(), uuid.New())))
 
-	t.Run("RefusedReadWarns", func(t *testing.T) {
+	t.Run("Read", func(t *testing.T) {
 		t.Parallel()
 
 		resp := &fwresource.ReadResponse{State: state}
 		r.Read(t.Context(), fwresource.ReadRequest{State: state}, resp)
 		require.Empty(t, resp.Diagnostics.Errors())
-		require.Len(t, resp.Diagnostics.Warnings(), 1)
+		require.Len(t, resp.Diagnostics.Warnings(), 2)
 		assert.Contains(t, resp.Diagnostics.Warnings()[0].Detail(), refusal)
+		assert.Contains(t, resp.Diagnostics.Warnings()[1].Detail(), "2 attached templates that the token cannot see")
+		var read AgentsProjectResourceModel
+		require.Empty(t, resp.State.Get(t.Context(), &read))
+		assert.Equal(t, agentsACLIDSet(nil), read.TemplateIDs, "null differs from the default, so the next plan is not empty")
 	})
 
 	modifyPlan := func(t *testing.T, state tfsdk.State, planned *AgentsProjectResourceModel) diag.Diagnostics {
@@ -596,6 +764,12 @@ func TestAccAgentsProjectResourceFailures(t *testing.T) {
 	oldACL := testAgentsProjectACLConfig(entry(user1, "use")+entry(user2, "use")+entry(user3, "use"), "")
 	newACL := testAgentsProjectACLConfig(entry(user1, "admin")+entry(user2, "use")+entry(user4, "use"), "")
 	const patchToNewACL = `PATCH acl {"user_roles":{"` + user1 + `":"admin","` + user3 + `":"","` + user4 + `":"use"}}`
+	const template1, template2 = "00000000-0000-0000-0000-0000000000b1", "00000000-0000-0000-0000-0000000000b2"
+	// The last template is the default.
+	templates := func(ids ...string) string {
+		return testAgentsProjectTemplatesConfig(`"`+strings.Join(ids, `", "`)+`"`, fmt.Sprintf("{ template_id = %q }", ids[len(ids)-1]))
+	}
+	const patchToTemplate2 = `PATCH project {"default_template":{"template_id":"` + template2 + `"}}`
 	for name, tc := range map[string]struct {
 		before     string         // Applied while every request works.
 		fail       map[string]int // The status of each request that fails.
@@ -608,6 +782,9 @@ func TestAccAgentsProjectResourceFailures(t *testing.T) {
 		// Both lists of experiments. Without one for sharing, they are the
 		// lists of a Coder version that shares projects without an experiment.
 		experiments codersdk.Experiments
+		// During the failure, Coder drops the template settings without an
+		// error.
+		dropsTemplates bool
 	}{
 		"InstructionsAtCreate": {
 			fail:       map[string]int{"PUT instructions": http.StatusInternalServerError},
@@ -700,10 +877,48 @@ func TestAccAgentsProjectResourceFailures(t *testing.T) {
 			},
 		},
 		"NothingAtRename": { // No request fails.
-			before:     attributes("a", "old"),
-			config:     attributes("b", "old"),
+			before:     attributes("a", "old") + templates(template1),
+			config:     attributes("b", "old") + templates(template1),
 			wantAction: plancheck.ResourceActionNoop,
 			wantWrites: []string{`PATCH project {"name":"b"}`, `DELETE project`},
+		},
+		"AttachOnOldVersion": {
+			before:     attributes("a", "old"),
+			fail:       map[string]int{"PUT " + template2: http.StatusNotFound},
+			config:     attributes("a", "old") + templates(template2),
+			wantError:  `2\.40\.0`,
+			wantState:  attributes("a", "old"),
+			wantAction: plancheck.ResourceActionUpdate,
+			wantWrites: []string{`PUT ` + template2, `PUT ` + template2, patchToTemplate2, `DELETE project`},
+		},
+		"ProjectAfterAttach": {
+			before:     attributes("a", "old") + templates(template1),
+			fail:       map[string]int{"PATCH project": http.StatusInternalServerError},
+			config:     attributes("a", "old") + templates(template2),
+			wantError:  "Unable to update project",
+			wantState:  attributes("a", "old") + templates(template2, template1),
+			wantAction: plancheck.ResourceActionUpdate,
+		},
+		"DetachedOutsideTerraform": {
+			before:     attributes("a", "old") + templates(template1),
+			fail:       map[string]int{"DELETE " + template1: http.StatusNotFound},
+			config:     attributes("a", "old") + templates(template2),
+			wantAction: plancheck.ResourceActionNoop,
+			wantWrites: []string{`PUT ` + template2, patchToTemplate2, `DELETE ` + template1, `DELETE project`},
+		},
+		"TemplatesAtCreateOnOldVersion": {
+			dropsTemplates: true,
+			config:         attributes("a", "old") + templates(template1),
+			wantError:      `2\.40\.0`,
+			wantAction:     plancheck.ResourceActionReplace,
+		},
+		"LimitOnOldVersion": {
+			before:         attributes("a", "old"),
+			dropsTemplates: true,
+			config:         attributes("a", "old") + "\n  limit_templates = true",
+			wantError:      `2\.40\.0`,
+			wantState:      attributes("a", "old"),
+			wantAction:     plancheck.ResourceActionUpdate,
 		},
 		"ReadWithoutPermission": {
 			before:     attributes("a", "old"),
@@ -743,6 +958,7 @@ func TestAccAgentsProjectResourceFailures(t *testing.T) {
 			var mu sync.Mutex
 			var fail map[string]int
 			var writes []string
+			var dropsTemplates bool
 			mock := newMockServer(nil)
 			defer mock.Close()
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -757,6 +973,12 @@ func TestAccAgentsProjectResourceFailures(t *testing.T) {
 				if path.Base(r.URL.Path) == "acl" {
 					assert.Contains(t, tc.before+tc.config, "acl = {", "%s for a project without acl", request)
 				}
+				isTemplate := path.Base(path.Dir(r.URL.Path)) == "templates"
+				if isTemplate && r.Method == http.MethodDelete { // Also if the answer is 404.
+					project.Templates = slices.DeleteFunc(project.Templates, func(template codersdk.ChatProjectTemplate) bool {
+						return template.ID.String() == path.Base(r.URL.Path)
+					})
+				}
 				if status, ok := fail[request]; ok {
 					message := "Internal error."
 					if status == http.StatusNotFound {
@@ -765,14 +987,33 @@ func TestAccAgentsProjectResourceFailures(t *testing.T) {
 					writeJSON(w, status, codersdk.Response{Message: message})
 					return
 				}
+				if isTemplate {
+					if r.Method == http.MethodPut {
+						project.Templates = append(project.Templates, codersdk.ChatProjectTemplate{ID: uuid.MustParse(path.Base(r.URL.Path))})
+					}
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
 				switch request {
 				case "POST projects":
+					var created codersdk.CreateChatProjectRequest
+					assert.NoError(t, json.Unmarshal(body, &created))
 					assert.NoError(t, json.Unmarshal(body, &project))
+					if !dropsTemplates {
+						for _, id := range created.TemplateIDs {
+							project.Templates = append(project.Templates, codersdk.ChatProjectTemplate{ID: id})
+						}
+					} else {
+						project.DefaultTemplate = nil
+					}
 					writeJSON(w, http.StatusCreated, project)
 				case "GET project":
 					writeJSON(w, http.StatusOK, project)
 				case "PATCH project":
 					assert.NoError(t, json.Unmarshal(body, &project))
+					if dropsTemplates {
+						project.LimitTemplates = false
+					}
 					writeJSON(w, http.StatusOK, project)
 				case "DELETE project":
 					w.WriteHeader(http.StatusNoContent)
@@ -805,12 +1046,12 @@ func TestAccAgentsProjectResourceFailures(t *testing.T) {
 			startFailure := func() {
 				mu.Lock()
 				defer mu.Unlock()
-				fail, writes = tc.fail, nil
+				fail, writes, dropsTemplates = tc.fail, nil, tc.dropsTemplates
 			}
 			endFailure := func() {
 				mu.Lock()
 				defer mu.Unlock()
-				fail = nil
+				fail, dropsTemplates = nil, false
 			}
 			config := func(attributes string) string {
 				return testAgentsProjectConfig(srv.URL, "test-token", agentsSkillMockOrganizationID, attributes)
