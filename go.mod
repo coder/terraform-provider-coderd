@@ -7,7 +7,7 @@ require (
 	github.com/coder/coder/v2 v2.34.0-rc.0.0.20261215012620-9d8e51cf4acf
 	github.com/coder/retry v1.5.1
 	github.com/coder/serpent v0.15.0
-	github.com/coder/websocket v1.8.16
+	github.com/coder/websocket v1.8.17
 	github.com/google/go-cmp v0.7.0
 	github.com/google/uuid v1.6.0
 	github.com/hashicorp/terraform-plugin-docs v0.25.0
